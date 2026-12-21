@@ -4,7 +4,7 @@
 
 **Goal:** Build `mtg-card-scout`: a scheduled/manual Python card-scouting pipeline backed by Neon Postgres and a mobile-first SvelteKit web app on Vercel protected by Google OAuth.
 
-**Architecture:** A GitHub Actions Python 3.12 pipeline fetches paper-legal first printings from Scryfall (using `legal:{format}` for released cards and targeted `set:<code>` queries for unreleased spoilers), filters deterministically per deck, runs mode-independent per-card LLM evaluations behind a thin provider interface (defaulting to Gemini via `google-genai`), and checkpoints each card immediately into Neon Postgres using a fixed-size `MAX_EVALS_PER_RUN` queue. A SvelteKit TypeScript app on Vercel sits behind single-user Google OAuth (`ALLOWED_EMAIL` allowlist), surfacing looser FNM/spoiler and tighter upgrades lenses, extensible triage statuses, backfill progress, and a paste/upload Moxfield Deck Sync tool with diff preview and optional GitHub commit.
+**Architecture:** A GitHub Actions Python 3.12 pipeline discovers paper-legal first printings, fetches draft-set membership (including reprints), and refreshes release and legality data separately. It checkpoints per-deck filter outcomes and mode-independent evaluations in Neon Postgres, with separate bounds for LLM work and scanned pairs. An authenticated SvelteKit app on Vercel serves the Draft Watchlist, Upgrades, triage, Backfill progress, and Neon-authoritative Deck Sync with optional GitHub mirroring.
 
 **Tech Stack:** Python 3.12 (`httpx`, `psycopg[binary]`, `pydantic`, `google-genai`, `pytest`), Neon Serverless Postgres, GitHub Actions, SvelteKit (TypeScript, `@sveltejs/adapter-vercel`, `@neondatabase/serverless`, `vitest`).
 
@@ -14,24 +14,26 @@
 
 - **No hardcoded `2022` floor:** Backfill steps backward from newest unanalyzed cards; `BACKFILL_FLOOR` is optional and unset by default.
 - **No `tier` field on deck config:** `decks/manifest.json` uses `active: bool` only.
-- **No LLM eval `mode`:** Evaluations run once per `(deck_id, oracle_id, oracle_hash)`; `provisional` is computed in Python and visibility thresholds (`>= 5` or `Sleeper`/`pivot` `>= 4` for FNM view; `>= 7` for Upgrades view) live in Python/UI.
+- **No LLM eval `mode`:** Evaluations run once per `(deck_id, oracle_id, oracle_hash)`; `provisional` is computed in Python and visibility thresholds (`>= 5` or `Sleeper`/`pivot` `>= 4` for Draft Watchlist; `>= 7` for Upgrades view) live in Python/UI.
 - **Bear-case-first structured JSON:** LLM schema generates `chaff_check` before `bucket`, `pivot`, `score`, `role`, `replaces`, and `summary`.
 - **Flexible triage statuses:** Start with `new`, `watch`, `ordered`, `dismissed` as plain `TEXT` (not a Postgres `ENUM`) driven by a single UI config list so statuses remain easy to evolve.
 - **Provider-agnostic LLM layer:** Prompt, schema, retry logic, and DB persistence live outside the provider adapter (`LLM_PROVIDER`, default `gemini`, configurable `LLM_MODEL` / `GEMINI_MODEL`).
 - **Single-user Google OAuth:** All reads, writes, deck imports, and future trigger routes require a valid `HttpOnly`, `Secure` signed session cookie belonging to `ALLOWED_EMAIL`. `DATABASE_URL` and secrets never reach client bundles.
 - **Public repo hygiene:** Decklists, rubrics, and specs live in git; all keys, tokens, DB URLs, and OAuth secrets live strictly in GitHub Actions / Vercel env vars.
 - **Polite Scryfall usage:** Always send `User-Agent` and `Accept: application/json` headers and throttle requests (≥ 100ms delay between API calls).
-- **Forward-only rubric/snapshot updates:** Track `rubric_hash` and `snapshot_hash` separately; never auto-re-run the full backlog unless `force_reeval` is set.
-- **Fixed-size execution queue:** Process at most `MAX_EVALS_PER_RUN` unanalyzed `(card, deck)` pairs per run; keep `set_code` and `release_month` (`YYYY-MM`) strictly as UI filtering/progress metadata.
+- **Forward-only rubric/snapshot updates:** Track `rubric_hash` and `snapshot_hash` separately. Hide newly ineligible cards and flag retained scores with stale context. No deliberate rescoring in V1.
+- **Bounded execution:** One runner at a time; cap LLM card/deck submissions (including retried work) at `MAX_EVALS_PER_RUN` and bound scanned pairs separately. Resume unfinished deck slices, retaining committed evaluations and valid filter outcomes.
+- **Live Deck Sync:** Once imported, Neon owns the decklist and roles. Git is a seed or optional mirror; the mirror does not determine whether the live save succeeded.
 - **No live Moxfield scraping:** Use committed/imported text or CSV exports only.
 
 ## Review Focus
 
 1. **Multi-face (DFC / split / adventure) cards:** Both `oracle_hash` normalization and Moxfield decklist diff must preserve all faces (`Front // Back`) and avoid dropping back-face oracle text, mana cost, or color identity. (Pinned in Tasks 2 & 3.)
-2. **Unreleased spoiler → release transition with & without text change:** Unreleased cards flagged `not_legal` must pass the spoiler pre-filter as `provisional=True`; on release day, unchanged `oracle_hash` must skip re-eval and clear `provisional`, while changed `oracle_hash` must trigger re-eval and resurface with `"Text updated"` even if previously `dismissed`. (Pinned in Tasks 4, 6 & 7.)
-3. **Crash / HTTP `429` mid-run resume & `MAX_EVALS_PER_RUN` cap:** A run hitting `429` quota exhaustion or the run cap midway must keep every completed eval persisted, exit cleanly, and resume at the next unanalyzed pair without re-paying tokens. (Pinned in Tasks 5 & 7.)
+2. **Gameplay vs. eligibility:** `not_legal` → `legal` with unchanged gameplay clears the provisional flag without rescoring or reopening triage. Gameplay changes can trigger re-evaluation and resurface a previously dismissed card. Detect a ban even if the card disappears from legal-card discovery. (Tasks 1, 2, 4, 6, 7 & 9.)
+3. **Bounded, resumable work:** A capped or quota-exhausted run keeps committed results and filter outcomes, resumes unfinished deck slices, and retries only uncommitted work. Off-color cards cannot repeatedly fill the queue. (Tasks 5–7.)
 4. **OAuth allowlist enforcement & client secret isolation:** Unauthenticated requests and Google accounts whose email ≠ `ALLOWED_EMAIL` must be denied (`401`/`403`) across all API routes and page loads; `DATABASE_URL` must stay server-only. (Pinned in Task 8.)
-5. **Malformed/empty Moxfield pastes & `unverified` decks:** Empty or unparseable pastes must fail validation without clearing existing `deck_cards`; decks with missing/empty snapshots must be flagged `unverified` rather than crashing or doing bogus diffs. (Pinned in Tasks 3, 4 & 10.)
+5. **Import safety and authority:** Empty parses cannot replace a live deck. Partial parses require explicit confirmation of row errors and resulting cuts. Retained roles survive tagless imports; the CLI and web use the same semantics. (Tasks 3, 6, 7 & 10.)
+6. **Draft reprints:** Find a card by its draft-set printing without overwriting its original release metadata or double-counting Backfill. Reuse an existing evaluation; otherwise queue it before ordinary Backfill. (Tasks 2, 6, 7 & 9.)
 
 ---
 
@@ -40,24 +42,24 @@
 - `pyproject.toml` — Python 3.12 dependencies (`httpx`, `psycopg[binary]`, `pydantic`, `google-genai`, `pytest`).
 - `scripts/models.py` — Shared Pydantic/dataclass models (`Card`, `CardFace`, `DeckConfig`, `DeckCard`, `HardRejects`, `CardEval`, `EvalRecord`, `RunStats`).
 - `scripts/config.py` — Load `decks/manifest.json`, `<deck>.md`, optional `<deck>.roles.json`, and compute `rubric_hash` / `snapshot_hash` / `oracle_hash`.
-- `scripts/scryfall.py` — Polite Scryfall HTTP client, `legal:{format}` + spoiler `set:<code>` queries, pagination, normalization, and upcoming set detection.
+- `scripts/scryfall.py` — Polite Scryfall HTTP client, first-printing and draft-set queries, bounded eligibility refresh, pagination, normalization, and upcoming set detection.
 - `scripts/moxfield.py` — Parse Moxfield text/CSV exports (including optional `#tags`/`Tags`), normalize DFC names, compute `+added / -cut / ~roles` diff.
-- `scripts/import_deck.py` — CLI wrapper around `moxfield.py` + `db.py` to preview/apply deck updates and write snapshots.
+- `scripts/import_deck.py` — CLI wrapper around `moxfield.py` + `db.py` to preview and apply live deck updates.
 - `scripts/filters.py` — Deterministic per-deck pre-filter (format legality w/ unreleased spoiler allowance, color identity, decklist diff, opt-in `hard_rejects`).
 - `scripts/evaluator.py` — Provider-agnostic `evaluate_cards` interface, bear-case-first prompt builder, retry/backoff handler, and `GeminiAdapter` (`google-genai`).
-- `scripts/schema.sql` — Neon Postgres DDL (`cards`, `deck_cards`, `deck_evals`, `card_triage`, `runs`).
+- `scripts/schema.sql` — Neon Postgres DDL for cards, draft-set membership, live decklists, evaluations, filter outcomes, triage, and run progress.
 - `scripts/db.py` — Neon Postgres connection, migration runner, upserts, `provisional` reconciliation, text-update resurfacing, and fixed-size queue queries.
 - `scripts/scout.py` — CLI entry point tying together Scryfall ingest → queue → pre-filter → evaluator → immediate checkpoint upsert → optional Markdown summary.
-- `.github/workflows/scout.yml` — Scheduled cron + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `force_reeval`, `max_evals`).
+- `.github/workflows/scout.yml` — Scheduled cron + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `max_evals`).
 - `decks/manifest.example.json`, `decks/example.md` — Template deck config/rubric ready to copy when seeding the first-wave decks (Arcades, Killian, Shelob, Toph).
 - `web/` — SvelteKit TypeScript app (`@sveltejs/adapter-vercel`):
   - `web/src/lib/config/statuses.ts` — Editable status list (`new`, `watch`, `ordered`, `dismissed`).
   - `web/src/lib/server/db.ts` — Server-only Neon Postgres query module.
   - `web/src/lib/server/auth.ts` — Google OAuth flow + HMAC-signed `HttpOnly` cookie + `ALLOWED_EMAIL` check.
   - `web/src/lib/server/moxfield.ts` — Shared TS Moxfield parser & diff helper for the Deck Sync UI.
-  - `web/src/lib/server/github.ts` — Optional GitHub Contents API committer for `snapshots/`.
+  - `web/src/lib/server/github.ts` — Optional GitHub snapshot mirror for saved decklists and roles.
   - `web/src/hooks.server.ts` — Global session guard requiring auth on all non-auth routes.
-  - Routes: `/login`, `/auth/google`, `/auth/callback`, `/auth/logout`, `/` (FNM Draft / Spoilers), `/upgrades`, `/progress`, `/sync`, `/api/cards`, `/api/triage`, `/api/progress`, `/api/decks/[id]/preview`, `/api/decks/[id]/import`.
+  - Routes: `/login`, `/auth/google`, `/auth/callback`, `/auth/logout`, `/` (Draft Watchlist), `/upgrades`, `/progress`, `/sync`, `/api/cards`, `/api/triage`, `/api/progress`, `/api/decks/[id]/preview`, `/api/decks/[id]/import`.
   - Components: `CardTile.svelte`, `CardDetailDrawer.svelte`, `StatusButtons.svelte`, `NavBar.svelte`.
 - `tests/` — Pytest suite mirroring `scripts/`.
 
@@ -123,6 +125,16 @@ def test_oracle_hash_ignores_non_gameplay_fields():
     c2 = c1.model_copy(update={"image_url": "https://example.com/2.jpg", "price_usd": "9.99", "set_code": "bbb"})
     assert compute_oracle_hash(c1) == compute_oracle_hash(c2)
 
+def test_oracle_hash_survives_finalization_without_gameplay_changes():
+    preview = Card(
+        oracle_id="oid-3", name="Preview Card", layout="normal", released_at="2026-12-30",
+        set_code="zzz", set_name="Preview Set", mana_value=1.0, color_identity=["W"],
+        keywords=[], legalities={"commander": "not_legal"},
+        faces=[CardFace(name="Preview Card", mana_cost="{W}", type_line="Instant", oracle_text="Draw a card.")],
+    )
+    released = preview.model_copy(update={"legalities": {"commander": "legal"}})
+    assert compute_oracle_hash(preview) == compute_oracle_hash(released)
+
 def test_rubric_and_snapshot_hashes_are_independent():
     deck = DeckConfig(id="arcades", name="Arcades", active=True, format="commander", color_identity=["G", "W", "U"], snapshot_path="snapshots/arcades.txt", rubric_path="decks/arcades.md", hard_rejects=HardRejects())
     r1 = compute_rubric_hash("wall tribal", deck)
@@ -153,13 +165,14 @@ Key details:
 - `HardRejects`: `max_mv: float | None = None`, `bypass_on_keywords: list[str] = []`, `bypass_on_oracle_regex: list[str] = []`, `disallowed_land_regex: list[str] = []`.
 - `CardEval` fields **in order**: `chaff_check: str`, `bucket: Literal["Staple", "Sleeper", "Skip"]`, `pivot: bool`, `score: int` (`ge=1, le=10`), `role: str | None = None`, `replaces: str | None = None`, `summary: str`.
 - `DeckConfig` explicitly has **no `tier` field** (`id`, `name`, `active`, `format`, `commander`, `color_identity`, `bracket`, `snapshot_path`, `rubric_path`, `hard_rejects`).
-- `compute_oracle_hash` hashes sorted-key JSON of: `oracle_id`, `layout`, `color_identity` (sorted), `keywords` (sorted), `legalities` (sorted keys), and ordered `faces` (`name`, `mana_cost`, `type_line`, `oracle_text`, `power`, `toughness`, `loyalty`, `defense`). Excludes `image_url`, `price_usd`, `set_code`, `set_name`, `released_at`.
+- `compute_oracle_hash` hashes canonical gameplay fields: `layout`, sorted `color_identity` and `keywords`, and ordered `faces` (`name`, `mana_cost`, `type_line`, `oracle_text`, `power`, `toughness`, `loyalty`, `defense`). Excludes `legalities`, provisional/release state, and printing metadata. `oracle_id` identifies the card separately.
+- `compute_snapshot_hash` represents the scouting context (commander and mainboard cards and roles), not unrelated sideboard or maybeboard changes.
 - `decks/manifest.example.json` and `decks/example.md` document the exact schema for Arcades/Killian/Shelob/Toph onboarding.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `pytest tests/test_config_and_hash.py -v`
-Expected: PASS (4/4).
+Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
@@ -170,7 +183,7 @@ git commit -m "feat: add core models, config loaders, and canonical hashing"
 
 ---
 
-### Task 2: Scryfall Client, Card Normalization & Spoiler Set Detection
+### Task 2: Scryfall Client, Card Normalization & Draft-Set Membership
 
 **Files:**
 - Create: `scripts/scryfall.py`
@@ -180,7 +193,7 @@ git commit -m "feat: add core models, config loaders, and canonical hashing"
 - Consumes: `scripts.models.Card`, `scripts.models.CardFace`, `scripts.config.compute_oracle_hash`.
 - Produces:
   - `build_released_query(fmt: str = "commander", backfill_floor: str | None = None) -> str`
-  - `build_spoiler_set_query(set_code: str) -> str`
+  - `build_draft_set_query(set_code: str) -> str`
   - `normalize_scryfall_card(raw: dict) -> Card`
   - `is_active_spoiler_set(set_obj: dict, today: date, lookahead_days: int = 45, grace_days: int = 7) -> bool`
   - `is_card_provisional(card: Card, fmt: str, today: date) -> bool`
@@ -188,13 +201,14 @@ git commit -m "feat: add core models, config loaders, and canonical hashing"
     - `__init__(self, user_agent: str = ..., min_interval_s: float = 0.12, client: httpx.Client | None = None)`
     - `fetch_sets(self) -> list[dict]`
     - `search_cards(self, query: str) -> list[Card]` (follows `has_more` / `next_page`, retries `429`/5xx with exponential backoff)
+    - Refresh known cards' release and legality data in bounded batches independent of released-card discovery. Resolve original paper release metadata for a draft-set reprint not yet in the catalog.
 
 - [ ] **Step 1: Write failing tests in `tests/test_scryfall.py`**
 
 ```python
 from datetime import date
 from scripts.scryfall import (
-    build_released_query, build_spoiler_set_query,
+    build_released_query, build_draft_set_query,
     normalize_scryfall_card, is_active_spoiler_set, is_card_provisional,
 )
 
@@ -202,9 +216,10 @@ def test_released_query_uses_legal_format_and_optional_floor():
     assert build_released_query("commander") == "game:paper is:firstprinting legal:commander"
     assert build_released_query("commander", "2024-01-01") == "game:paper is:firstprinting legal:commander date>=2024-01-01"
 
-def test_spoiler_query_scopes_to_set_with_basic_exclusions():
-    q = build_spoiler_set_query("dft")
-    assert "set:dft" in q and "is:firstprinting" in q and "game:paper" in q
+def test_draft_set_query_includes_reprints_and_spoilers():
+    q = build_draft_set_query("dft")
+    assert "set:dft" in q and "is:firstprinting" not in q and "game:paper" in q
+    assert "legal:" not in q
     assert "-is:digital" in q and "-t:token" in q and "-layout:art_series" in q and "-layout:emblem" in q
 
 def test_normalize_dfc_preserves_both_faces_and_image():
@@ -257,9 +272,10 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.scryfall'`.
 
 Key details:
 - `build_released_query`: `f"game:paper is:firstprinting legal:{fmt}"` plus optional `f" date>={backfill_floor}"`.
-- `build_spoiler_set_query`: `f"set:{set_code} is:firstprinting game:paper -is:digital -is:funny -t:token -layout:art_series -layout:emblem"`.
+- Verify that released discovery and reprint resolution find the original paper release even for a digital-first card; adapt the discovery query if the starting syntax misses that case.
+- `build_draft_set_query`: target the paper set without `is:firstprinting` or a legality gate, retaining non-playable exclusions. Preserve draft-set membership separately from first-printing release metadata. Verify against a real draft set containing both first printings and reprints.
 - `is_active_spoiler_set`: rejects `digital=True` and non-paper set types (`alchemy`, `memorabilia`, `token`, `treasure_chest`, `vanguard`, `minigame`); accepts sets whose `released_at` is in `[today - grace_days, today + lookahead_days]`.
-- `is_card_provisional`: `True` if `date.fromisoformat(card.released_at) > today` or `card.legalities.get(fmt) == "not_legal"` (when `released_at` is within grace period).
+- Derive provisional state separately from the gameplay hash. Only unreleased draft candidates may bypass `not_legal` in the pre-filter; Upgrades requires known release and legal status.
 - `ScryfallClient`: sends `User-Agent` (env `SCRYFALL_USER_AGENT` default `mtg-card-scout/0.1`) and `Accept: application/json`, throttles via `min_interval_s`, treats HTTP `404` on `/cards/search` as empty list (Scryfall returns `404` for zero matches), retries `429`/5xx.
 
 - [ ] **Step 4: Run tests to verify they pass**
@@ -287,10 +303,10 @@ git commit -m "feat: add Scryfall client, card normalizer, and spoiler query hel
 - Consumes: `scripts.models.DeckCard`.
 - Produces:
   - `normalize_card_name(name: str) -> str` (lowercase, strips set/collector suffixes, normalizes ` // ` spacing).
-  - `parse_moxfield_export(raw_text: str) -> list[DeckCard]` (auto-detects CSV vs text export; raises `ValueError` on empty/unparseable input; parses optional `#Tag` suffixes in text mode and `Tags` column in CSV mode; handles `COMMANDER:` / `SIDEBOARD:` / `MAYBEBOARD:` / `CONSIDERING:` section headers and DFC names `Front // Back`).
-  - `diff_deck_cards(old: list[DeckCard], new: list[DeckCard]) -> dict[str, list[dict]]` returning `{"added": [...], "removed": [...], "changed": [...]}` (role/qty changes).
+  - `parse_moxfield_export(raw_text: str) -> ImportPreviewInput` (typed parsed cards and structured row errors; raises `ValueError` when no cards parse; preserves whether each export supplies role tags; handles commander/mainboard/other boards and DFC names).
+  - `diff_deck_cards(old: list[DeckCard], new: list[DeckCard]) -> dict[str, list[dict]]` returning `{"added": [...], "removed": [...], "changed": [...]}` (including role, board, and quantity changes).
   - `apply_role_overrides(cards: list[DeckCard], overrides: dict[str, list[str]]) -> list[DeckCard]`.
-  - `scripts/import_deck.py` CLI (`--deck <id> --file <path>` or stdin, `--dry-run`, `--apply` writing snapshot + optional DB update).
+  - `scripts/import_deck.py` CLI (`--deck <id> --file <path>` or stdin; dry-run preview; explicit live apply and separate partial-apply confirmation).
 
 - [ ] **Step 1: Write failing tests in `tests/test_moxfield.py`**
 
@@ -309,7 +325,7 @@ COMMANDER:
 SIDEBOARD:
 1 Test Sideboard Card (M19) 1
 """
-    cards = parse_moxfield_export(raw)
+    cards = parse_moxfield_export(raw).cards
     names = {c.name for c in cards}
     assert "Arcades, the Strategist" in names
     assert "Wall of Omens" in names
@@ -321,7 +337,7 @@ SIDEBOARD:
 
 def test_parse_csv_export_with_tags_column():
     raw = 'Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number,Alter,Proxy,Purchase Price\n1,,Sol Ring,cmm,Near Mint,English,,Ramp,2026-01-01,1,False,False,\n'
-    cards = parse_moxfield_export(raw)
+    cards = parse_moxfield_export(raw).cards
     assert len(cards) == 1
     assert cards[0].name == "Sol Ring"
     assert cards[0].roles == ["Ramp"]
@@ -333,8 +349,8 @@ def test_empty_or_garbage_export_raises_value_error():
         parse_moxfield_export("not a real decklist at all")
 
 def test_diff_and_role_overrides():
-    old = parse_moxfield_export("1 Sol Ring #Ramp\n1 Old Card\n")
-    new = parse_moxfield_export("1 Sol Ring #Mana\n1 New Card #Removal\n")
+    old = parse_moxfield_export("1 Sol Ring #Ramp\n1 Old Card\n").cards
+    new = parse_moxfield_export("1 Sol Ring #Mana\n1 New Card #Removal\n").cards
     diff = diff_deck_cards(old, new)
     assert [c["name"] for c in diff["added"]] == ["New Card"]
     assert [c["name"] for c in diff["removed"]] == ["Old Card"]
@@ -354,8 +370,9 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.moxfield'`.
 Key details:
 - Auto-detect CSV by checking header line containing `Name` and `,`.
 - Text line regex handles optional qty (`1` or `1x`), card name (preserving `//`), optional `(SET) 123` / `*F*` markers, and trailing `#Tag` tokens (grouping multi-word tags separated by `#`).
-- Raise `ValueError` if zero cards parsed so callers never overwrite a live decklist with garbage.
-- `import_deck.py` prints a readable diff (`+`, `-`, `~`), refuses to write if `--dry-run`, writes snapshot file under `deck.snapshot_path`, and updates Neon if `DATABASE_URL` is set (delegating to `db.replace_deck_cards` once Task 6 lands, guarded cleanly with `--no-db`).
+- Use real Moxfield export fixtures alongside synthetic cases. Include a mixed valid/invalid export, a card present on two boards, and a tagless import that preserves roles on retained cards. Reuse those fixtures for Task 10.
+- Treat nonblank lines or CSV rows that fail the supported format as row errors rather than silently dropping them. Reject zero parsed cards. Show errors and the exact proposed cuts before accepting an explicit partial replacement. Preserve existing roles on retained cards when tags are absent; keep explicit edits distinct from missing tags.
+- `import_deck.py` prints the diff and row errors without writing on `--dry-run`. Live apply requires Neon and delegates to Task 6's transactional replace. Defer wiring live apply until Task 6 exists; do not silently fall back to writing only a local snapshot.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -381,7 +398,7 @@ git commit -m "feat: add Moxfield text/CSV parser, role tags, and diff import CL
 - Consumes: `scripts.models.Card`, `scripts.models.DeckConfig`, `scripts.models.HardRejects`, `scripts.moxfield.normalize_card_name`.
 - Produces:
   - `FilterResult` dataclass (`passed: bool`, `reason: str | None`).
-  - `evaluate_prefilter(card: Card, deck: DeckConfig, owned_names: set[str], today: date, is_spoiler_set: bool = False) -> FilterResult`
+  - `evaluate_prefilter(card: Card, deck: DeckConfig, owned_names: set[str], today: date, is_spoiler_set: bool = False) -> FilterResult` (`owned_names` contains normalized commander and mainboard names for Commander).
 
 - [ ] **Step 1: Write failing tests in `tests/test_filters.py`**
 
@@ -409,6 +426,7 @@ def test_unreleased_spoiler_not_legal_passes_while_released_not_legal_fails():
     released_bad = _card(released_at="2024-01-15", legalities={"commander": "not_legal"})
     res = evaluate_prefilter(released_bad, deck, set(), today, is_spoiler_set=False)
     assert res.passed is False and res.reason == "not_legal"
+    assert not evaluate_prefilter(released_bad, deck, set(), today, is_spoiler_set=True).passed
 
 def test_banned_card_rejected_even_in_spoiler_set():
     res = evaluate_prefilter(_card(legalities={"commander": "banned"}), _deck(), set(), date(2026, 12, 21), is_spoiler_set=True)
@@ -441,7 +459,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.filters'`.
 - [ ] **Step 3: Implement `scripts/filters.py`**
 
 Checks strictly in order:
-1. Format legality (`legal` passes; `not_legal` passes **only** if `is_spoiler_set` or `released_at > today`; `banned`/`restricted` fail).
+1. Format legality (`legal` passes; `not_legal` passes **only** for a draft-set spoiler before release; `banned`/`restricted` fail).
 2. Color identity subset check (when `deck.format == "commander"` or `deck.color_identity` is non-empty).
 3. Decklist diff (match full normalized name OR front-face normalized name before ` // ` against `owned_names`).
 4. Per-deck explicit `hard_rejects` only (`max_mv` bypassed by `bypass_on_keywords` or `bypass_on_oracle_regex` across all faces; `disallowed_land_regex` applied only when `"Land"` appears in any face's `type_line`). **No global vanilla/curve filter.**
@@ -536,6 +554,7 @@ Key details:
 - Keep `chaff_check` first in the JSON schema instructions and `CardEval` model so bear-case reasoning precedes `bucket` and `score`.
 - Stable prompt prefix per deck (same byte-for-byte text for every card evaluated against that deck) so caching stays hot.
 - Exponential backoff on transient HTTP `429` / `503` / timeout errors; raise `QuotaExhaustedError` immediately (no retry loop) when a daily-quota signal appears so `scout.py` exits cleanly with saved progress.
+- Pass the run's remaining evaluation budget through the retry path: debit each submitted card/deck pair before every provider request, including retries, and never retry beyond the cap. A failed or invalid response is not a completed evaluation.
 - `GeminiAdapter` uses `google-genai` structured output (`CardEval` / `list[CardEval]` Pydantic schema) and checks `GEMINI_API_KEY`.
 - `create_provider` fails loudly with a clear message mentioning Google AI Studio if `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` is missing.
 
@@ -558,35 +577,38 @@ git commit -m "feat: add provider-agnostic evaluator interface and Gemini adapte
 **Files:**
 - Create: `scripts/schema.sql`
 - Create: `scripts/db.py`
+- Modify: `scripts/import_deck.py` (wire live apply to the transactional replacement)
 - Test: `tests/test_db.py`
 
 **Interfaces:**
 - Consumes: `scripts.models.Card`, `scripts.models.DeckCard`, `scripts.models.EvalRecord`, `scripts.models.RunStats`.
 - Produces:
   - `scripts/schema.sql` tables:
-    - `cards` (`oracle_id PK`, `name`, `layout`, `released_at`, `release_month`, `set_code`, `set_name`, `mana_value`, `color_identity JSONB`, `keywords JSONB`, `legalities JSONB`, `faces JSONB`, `image_url`, `price_usd`, `oracle_hash`, `provisional BOOLEAN`, `updated_at`)
-    - `deck_cards` (`deck_id`, `normalized_name`, `name`, `qty`, `board`, `roles JSONB`, `note`, `updated_at`, `PK(deck_id, normalized_name)`)
-    - `deck_evals` (`deck_id`, `oracle_id`, `oracle_hash`, `chaff_check`, `bucket`, `pivot BOOLEAN`, `score INT`, `role`, `replaces`, `summary`, `provisional BOOLEAN`, `text_updated BOOLEAN`, `rubric_hash`, `snapshot_hash`, `provider`, `model`, `evaluated_at`, `PK(deck_id, oracle_id, oracle_hash)`)
+    - `cards` (one row per `oracle_id`, with current gameplay/hash and legalities, plus original paper first-printing release metadata for Backfill)
+    - `draft_set_cards` (membership keyed by set code and `oracle_id`; preserve draft-set printing metadata separately)
+    - `deck_state` (whether a live list exists, current rubric and scouting snapshot hashes, and an import revision for preview/confirm consistency)
+    - `deck_cards` (`deck_id`, `board`, `normalized_name`, `name`, `qty`, `roles JSONB`, `note`, `updated_at`, `PK(deck_id, board, normalized_name)`)
+    - `pair_filter_outcomes` (one current outcome per deck/card pair, with decision and reason plus the gameplay, legality/release state, and deck inputs needed to decide whether it is still valid)
+    - `deck_evals` (`deck_id`, `oracle_id`, `oracle_hash`, `chaff_check`, `bucket`, `pivot BOOLEAN`, `score INT`, `role`, `replaces`, `summary`, `unverified BOOLEAN`, `rubric_hash`, `snapshot_hash`, `provider`, `model`, `evaluated_at`, `PK(deck_id, oracle_id, oracle_hash)`)
     - `card_triage` (`deck_id`, `oracle_id`, `status TEXT` — NOT an enum!, `last_seen_oracle_hash`, `prior_status TEXT`, `needs_review BOOLEAN`, `updated_at`, `PK(deck_id, oracle_id)`)
-    - `runs` (`id SERIAL PK`, `started_at`, `finished_at`, `trigger_source`, `provider`, `model`, `cards_fetched`, `cards_prefiltered`, `evals_completed`, `errors`, `stopped_reason`, `notes`)
+    - durable scheduled deck-slice checkpoints per priority tier; `runs` with scan, submission and completed evaluation counts, errors, and stop reason
   - `class ScoutDB`:
     - `apply_schema(self) -> None`
-    - `upsert_cards(self, cards: list[Card], provisional_map: dict[str, bool]) -> None`
-    - `reconcile_provisional_status(self, oracle_ids: list[str]) -> int` (clears `provisional=FALSE` on `deck_evals` when card is no longer provisional and `oracle_hash` matches — **zero LLM calls**)
+    - Upsert canonical cards and draft-set memberships independently. Reconcile provisional state and legality from current source data without rewriting evaluation keys or triage.
     - `existing_eval_hashes(self, deck_id: str) -> dict[str, set[str]]` (maps `oracle_id -> {oracle_hash, ...}`)
-    - `upsert_eval(self, ev: EvalRecord) -> None` (sets `text_updated=TRUE` and flags `card_triage.needs_review=TRUE`, preserving `prior_status`, if a different `oracle_hash` was previously evaluated/triaged for `(deck_id, oracle_id)`)
-    - `select_queue(self, deck_ids: list[str], spoiler_set_codes: set[str], max_evals: int, target_set: str | None = None, target_month: str | None = None, force_reeval: bool = False) -> list[tuple[str, Card]]` (priority: 1 active spoilers → 2 text-updated cards → 3 newest unanalyzed `released_at DESC, oracle_id`; deck-by-deck within each tier; capped strictly at `max_evals`)
-    - `get_deck_cards(self, deck_id: str) -> list[DeckCard]`
-    - `replace_deck_cards(self, deck_id: str, cards: list[DeckCard]) -> None` (transactional replace — never leaves deck empty on error)
+    - `upsert_eval(self, ev: EvalRecord) -> None` (commit each evaluation and update any previously triaged pair's review state in the same transaction when its gameplay revision differs from the last triaged revision; do the same reconciliation when an older cached revision becomes current again).
+    - Select bounded work by tier: draft first printings, then unscored draft reprints, gameplay updates, and newest unfinished Backfill. Use persisted deck slices and valid filter outcomes; manual targets share result checkpoints without resetting scheduled slice order.
+    - Read authoritative deck state and cards; replace cards, roles and snapshot metadata in a transaction, rejecting saves confirmed against an outdated import revision.
     - `record_run(self, stats: RunStats) -> None`
 
 - [ ] **Step 1: Write failing unit tests in `tests/test_db.py`**
 
 Tests cover:
 - Schema DDL has `PRIMARY KEY (deck_id, oracle_id, oracle_hash)` on `deck_evals` and `status TEXT` (no `CREATE TYPE` enum) on `card_triage`.
-- Pure queue prioritization helper `plan_eval_queue(...)` returns: (1) active spoiler set cards first, (2) cards whose `oracle_hash` differs from existing eval second, (3) backfill newest `released_at DESC, oracle_id` third, grouped deck-by-deck within each tier, strictly capped at `max_evals`.
-- Text-update flag helper `should_resurface_triage(existing_hashes, triage_hash, new_hash)` returns `(True, "text_updated")` when `triage_hash != new_hash` even if status was `"dismissed"`, and `(False, None)` when hashes match.
-- Optional live Postgres integration test marked `@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL unset")` verifying `apply_schema`, `upsert_eval`, `reconcile_provisional_status`, and `replace_deck_cards` transaction rollback.
+- The queue prioritizes draft first printings, eligible unscored draft reprints, gameplay updates, then newest unfinished Backfill per deck slice. A previously rejected off-color pair does not refill the queue, but a change in relevant eligibility inputs reopens it.
+- The Backfill numerator counts a valid filter outcome or a reusable evaluation once per first-printing card × active-deck pair. Adding draft reprint membership does not inflate either count.
+- A previously dismissed pair needs review when the evaluated gameplay revision differs from the last triaged revision; finalization or a legality-only change does not reopen it.
+- Postgres integration tests using `TEST_DATABASE_URL`: exercise actual queue and progress queries, evaluation/triage transaction, and compare-and-replace deck import rollback. Run these against a test database as part of the pilot gate, even if unit-only runs skip them.
 
 - [ ] **Step 2: Run pytest to verify it fails**
 
@@ -595,7 +617,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.db'`.
 
 - [ ] **Step 3: Create `scripts/schema.sql` and `scripts/db.py`**
 
-Write clean SQL with indexes on `(released_at DESC)`, `(set_code)`, `(release_month)`, and `(deck_id, score DESC)`. Keep `plan_eval_queue` and `should_resurface_triage` as pure functions called by `ScoutDB` so all priority and resurfacing logic is unit-testable with zero DB dependency.
+Index the actual membership, revision, progress, and queue lookups. Keep queue and review policies unit-testable, but verify the SQL applies them on persisted data. Add a database-backed run lock shared by CLI and Actions; a second runner reports that another run is active instead of submitting duplicate work.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -605,7 +627,7 @@ Expected: PASS (live test skipped cleanly if `TEST_DATABASE_URL` unset).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add scripts/schema.sql scripts/db.py tests/test_db.py
+git add scripts/schema.sql scripts/db.py scripts/import_deck.py tests/test_db.py
 git commit -m "feat: add Neon Postgres schema, resurfacing logic, and fixed-size queue"
 ```
 
@@ -621,30 +643,16 @@ git commit -m "feat: add Neon Postgres schema, resurfacing logic, and fixed-size
 **Interfaces:**
 - Consumes: `scripts.config`, `scripts.scryfall`, `scripts.moxfield`, `scripts.filters`, `scripts.evaluator`, `scripts.db`.
 - Produces:
-  - `run_scout(db, scryfall, provider, decks, *, max_evals: int, batch_size: int = 1, set_code: str | None = None, month: str | None = None, force_reeval: bool = False, backfill_floor: str | None = None, today: date | None = None, trigger_source: str = "cli") -> RunStats`
-  - CLI `python -m scripts.scout` flags: `--set-code`, `--month`, `--decks` (comma-separated), `--force-reeval`, `--max-evals`, `--batch-size`, `--backfill-floor`, `--dry-run`, `--summary-out`.
-  - `.github/workflows/scout.yml`: scheduled cron (daily at a quiet UTC hour, configurable) + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `force_reeval`, `max_evals`).
+  - `run_scout(db, scryfall, provider, decks, *, max_evals: int, max_scanned_pairs: int, batch_size: int = 1, set_code: str | None = None, month: str | None = None, backfill_floor: str | None = None, today: date | None = None, trigger_source: str = "cli") -> RunStats`
+  - CLI `python -m scripts.scout` flags: `--set-code`, `--month`, `--decks` (comma-separated), `--max-evals`, `--batch-size`, `--backfill-floor`, `--dry-run`, `--summary-out`.
+  - `.github/workflows/scout.yml`: scheduled cron (daily at a quiet UTC hour, configurable) + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `max_evals`).
 
 - [ ] **Step 1: Write failing tests in `tests/test_scout.py`**
 
-```python
-from datetime import date
-from scripts.models import Card, CardEval, CardFace, DeckConfig, HardRejects
-from scripts.evaluator import QuotaExhaustedError
-from scripts.scout import run_scout
-
-def test_run_scout_checkpoints_each_eval_and_stops_cleanly_on_quota():
-    # In-memory fake db/scryfall/provider:
-    # 3 queued cards; provider succeeds on card 1, raises QuotaExhaustedError on card 2.
-    # Assert: stats.evals_completed == 1, stats.stopped_reason == "quota_exhausted",
-    # saved_evals has card 1 persisted immediately, and run record was saved.
-    ...
-
-def test_run_scout_respects_max_evals_and_reconciles_unchanged_provisional():
-    # 2 released cards whose oracle_hash already exists in db with provisional=True.
-    # Assert: 0 LLM calls made, reconcile_provisional_status called for both.
-    ...
-```
+- Run with a fake provider that succeeds on one card and exhausts quota on the next; assert the first result is committed before the second call and is not submitted on resume.
+- Run with more pairs than either budget, including multiple filter rejects and a transient provider failure; assert scan and submission caps independently and resume an unfinished deck slice while allowing higher-priority work first.
+- Finalize a spoiler with only a legality change: assert zero LLM calls, no triage change, and a cleared provisional flag. Then ingest a changed gameplay revision and assert one new evaluation.
+- Add a draft printing of an evaluated card and an unscored reprint: assert reuse for the first, priority before Backfill for the second, and no change to their first-printing attribution.
 
 - [ ] **Step 2: Run pytest to verify it fails**
 
@@ -654,11 +662,11 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.scout'`.
 - [ ] **Step 3: Implement `scripts/scout.py` and `.github/workflows/scout.yml`**
 
 Key details:
-- Loads deck cards from Neon first (reflecting Deck Sync UI updates); falls back to parsing `deck.snapshot_path` if `deck_cards` is empty for that deck. If neither exists, marks deck `unverified` (skips decklist diff, tags evals cleanly).
-- Immediately calls `db.upsert_eval(...)` after each succeeded batch so a crash or `QuotaExhaustedError` never loses completed work.
-- Calls `db.reconcile_provisional_status(...)` for newly finalized cards whose `oracle_hash` matches existing provisional evals (0 LLM calls).
+- Load the Neon decklist after the first live import; only fall back to `deck.snapshot_path` where no live import exists. If neither exists, mark the deck `unverified`. Use only commander and mainboard cards for Commander filtering and prompts. Publish the current rubric hash so the web can identify stale context.
+- Check budget and runner lock before submitting work. Persist valid filter outcomes; commit each successful evaluation as soon as it is available. If a call is interrupted before commit, leave that pair eligible for retry; never undo earlier commits.
+- Reconcile provisional status and legality separately, including known cards no longer found by the released legality query. Use actual draft-set membership for `--set-code` and first-printing month for `--month`.
 - Optional `--summary-out <path>` writes a compact Markdown report attached as a GitHub Actions workflow artifact / step summary.
-- `.github/workflows/scout.yml` uses Python 3.12, passes `DATABASE_URL`, `LLM_PROVIDER`, `LLM_MODEL`, `GEMINI_API_KEY`, `SCRYFALL_USER_AGENT`, `MAX_EVALS_PER_RUN`, `EVAL_BATCH_SIZE`, `BACKFILL_FLOOR` from repo secrets/vars.
+- `.github/workflows/scout.yml` uses Python 3.12; pass `DATABASE_URL`, `LLM_PROVIDER`, `LLM_MODEL`, `GEMINI_API_KEY`, `SCRYFALL_USER_AGENT`, `MAX_EVALS_PER_RUN`, `EVAL_BATCH_SIZE`, `BACKFILL_FLOOR` from repo secrets/vars. Provide a bounded scan default and document how to tune both limits.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -744,7 +752,7 @@ git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Googl
 - Create: `web/src/lib/components/CardTile.svelte`
 - Create: `web/src/lib/components/CardDetailDrawer.svelte`
 - Create: `web/src/routes/+layout.svelte`
-- Create: `web/src/routes/+page.server.ts` & `+page.svelte` (FNM Draft / Spoilers)
+- Create: `web/src/routes/+page.server.ts` & `+page.svelte` (Draft Watchlist)
 - Create: `web/src/routes/upgrades/+page.server.ts` & `+page.svelte` (Upgrades / Online Order)
 - Create: `web/src/routes/progress/+page.server.ts` & `+page.svelte` (Backfill & Runs)
 - Test: `web/src/lib/server/queries.test.ts`
@@ -754,17 +762,19 @@ git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Googl
 - Produces:
   - `STATUSES` in `statuses.ts`: `["new", "watch", "ordered", "dismissed"]` (single editable list + labels/colors; UI never hardcodes status enums).
   - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `bucket`, `role`, `pivot`, `minScore`, `includeDismissed`.
-    - Default `view=fnm`: `score >= 5` OR `((bucket IN ('Sleeper') OR pivot = true) AND score >= 4)`.
-    - Default `view=upgrades`: `score >= 7`, hiding `dismissed` unless `includeDismissed=true`, always surfacing `needs_review=true` (`"Text updated"` badge).
-  - `POST /api/triage` JSON body: `{ deck_id, oracle_id, status, oracle_hash }` — upserts `card_triage`, clears `needs_review=false`, records `last_seen_oracle_hash`.
-  - `GET /api/progress`: returns per-`release_month` (`YYYY-MM`) and per-`set_code` `% complete` plus latest `runs` rows.
+    - `view=fnm` joins selected draft-set membership, shows provisional spoilers when eligible, and defaults to `score >= 5` OR `((bucket = 'Sleeper' OR pivot = true) AND score >= 4)`. Browsing never triggers a run.
+    - `view=upgrades` uses first-printing set/month for filtering, requires released and currently legal cards, and defaults to `score >= 7`.
+    - Both views use current gameplay revisions. Hide currently ineligible pairs (including cards newly present in the live mainboard/command zone), and mark still-eligible scores with older context as stale. Hide `dismissed` by default; `needs_review=true` overrides default score and dismissal filtering in the main view, not eligibility, release requirements, or selected set/deck.
+  - `POST /api/triage` JSON body: `{ deck_id, oracle_id, status, oracle_hash }` — conditionally upserts against the current gameplay revision, clears `needs_review`, and records `last_seen_oracle_hash`. Return `409` for a stale revision without changing review state.
+  - `GET /api/progress`: returns counts and `% complete` by first-printing month and set, plus latest runs. Denominator: tracked first-printing cards × active decks within scope. Numerator: pairs with a valid filter rejection or still-reusable evaluation. An empty scope is not reported as 100% complete.
 
 - [ ] **Step 1: Write failing tests in `web/src/lib/server/queries.test.ts`**
 
 Test lens filter builder:
 - `fnm` default includes `score=5`, includes `Sleeper` with `score=4`, includes `pivot=true` with `score=4`, excludes `Skip` with `score=4`.
-- `upgrades` default requires `score >= 7`, excludes `dismissed` unless `includeDismissed=true`, includes `needs_review=true` with `"Text updated"`.
-- `statuses.ts` exports `new`, `watch`, `ordered`, `dismissed` (no `maybe`).
+- Default Upgrades excludes provisional and ineligible cards even with a high score. A low-scoring dismissed card with a current `needs_review` flag resurfaces with `"Text updated"` in the matching set/deck but cannot bypass eligibility or release requirements.
+- A newly added mainboard card disappears without deleting triage; a still-eligible card evaluated against an older snapshot stays visible with a stale-context indicator.
+- Posting triage from a stale revision returns `409` without clearing `needs_review`; posting against the current revision clears it.
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
@@ -774,7 +784,7 @@ Expected: FAIL.
 - [ ] **Step 3: Implement `statuses.ts`, `queries.ts`, API routes, components, and the three mobile-first views**
 
 Key details:
-- Mobile-first layout: sticky bottom or compact top `NavBar` (`FNM`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `bucket`/`score`/`role`/`provisional`/`Text updated` badges, `chaff_check` bear case readable at a glance, one-tap status buttons.
+- Mobile-first layout: sticky bottom or compact top `NavBar` (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `bucket`/`score`/`role`/`provisional`/`Text updated` badges, `chaff_check` bear case readable at a glance, one-tap status buttons.
 - `CardDetailDrawer` shows all card faces (full Oracle text), `chaff_check`, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
 - Do **not** include any V2 trigger button yet (leave clean comment/route placeholder note only if needed).
 
@@ -787,7 +797,7 @@ Expected: PASS, clean Vercel build.
 
 ```bash
 git add web/
-git commit -m "feat: add FNM, Upgrades, Progress views, detail drawer, and triage API"
+git commit -m "feat: add Draft Watchlist, Upgrades, Progress views, detail drawer, and triage API"
 ```
 
 ---
@@ -806,19 +816,17 @@ git commit -m "feat: add FNM, Upgrades, Progress views, detail drawer, and triag
 **Interfaces:**
 - Consumes: `web/src/lib/server/db.ts`, `web/src/lib/server/auth.ts`, env `GITHUB_SNAPSHOT_TOKEN` (optional).
 - Produces:
-  - `web/src/lib/server/moxfield.ts`: TS port of `parseMoxfieldExport`, `diffDeckCards`, `normalizeCardName` matching `scripts/moxfield.py` behavior (CSV + text + `#Tag` + DFC `Front // Back` + empty-input error).
-  - `web/src/lib/server/github.ts`: `commitSnapshotFile(repo, path, content, message, token) -> Promise<{ committed: boolean; sha?: string }>` (gracefully skips and returns `{ committed: false }` when `GITHUB_SNAPSHOT_TOKEN` is unset).
-  - `POST /api/decks/[id]/preview`: parses pasted text or uploaded CSV, returns `{ added, removed, changed, cardCount }` without modifying DB.
-  - `POST /api/decks/[id]/import`: saves decklist + edited role tags transactionally to `deck_cards`, optionally commits raw export to `snapshots/<id>.txt` via GitHub API, returns `{ saved: true, gitCommitted: boolean }`.
+  - `web/src/lib/server/moxfield.ts`: parser and diff matching the Python contract, including board-qualified entries, row errors, and absent vs. explicitly edited roles.
+  - `web/src/lib/server/github.ts`: optionally mirror the saved list **and roles** in one GitHub commit in a format that can also seed a fresh deck. Do not mirror the raw upload when it differs from what was saved.
+  - `POST /api/decks/[id]/preview`: parses pasted text or uploaded CSV, returns the full diff, card count, row errors, and the deck revision being compared, without modifying DB.
+  - `POST /api/decks/[id]/import`: recompute and validate the reviewed replacement against the current deck revision, require explicit partial confirmation if there were row errors, then save list and roles transactionally. Report the live save and mirror result separately (`not_requested`, `committed`, or `failed`); a requested mirror failure is visible and does not undo the DB save.
   - `README.md`: concise end-to-end setup guide covering: (1) free Google AI Studio `GEMINI_API_KEY` creation, (2) Neon Postgres provisioning & `schema.sql`, (3) Google OAuth client + `ALLOWED_EMAIL`, (4) Vercel deployment & env vars, (5) GitHub Actions secrets, (6) seeding the first-wave decks & running `scout.py` / `import_deck.py`.
 
 - [ ] **Step 1: Write failing tests in `web/src/lib/server/moxfield.test.ts`**
 
 Test cases:
-- Parses text export with `COMMANDER:`, DFC `//`, `#Tag` suffixes, and `SIDEBOARD:`.
-- Parses CSV export with `Tags` column.
-- Rejects empty/garbage input with an error (never returns `[]`).
-- Computes exact `added`, `removed`, `changed` diff matching Task 3 semantics.
+- Run the shared Python/TypeScript fixtures for tags, board membership, DFC names, tagless role preservation, row errors, and exact diffs.
+- Verify zero-card parses never save, mixed input only saves after explicit confirmation, stale previews require a new diff, and a requested mirror failure leaves the live save intact and reports the failure.
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
@@ -829,8 +837,8 @@ Expected: FAIL.
 
 Key details:
 - `/sync` lets the user select a deck, paste Moxfield text or drop a CSV file, click **Preview Diff** to inspect `+Added`, `-Cut`, and `~Role Changes`, inline-edit card role tags before saving, and toggle "Also commit snapshot to GitHub" (shown when `GITHUB_SNAPSHOT_TOKEN` is configured).
-- Reject empty/invalid parses with HTTP `400` and preserve existing `deck_cards`.
-- Wrap DB save in a transaction so partial errors never wipe a deck.
+- Reject zero-card parses and unconfirmed partial replacements with HTTP `400`; return `409` if the deck changed since preview. Show all row errors and the exact cuts before allowing partial replacement.
+- Commit Neon first in a transaction; mirror only the committed data, and keep the live save successful if GitHub rejects the mirror.
 
 - [ ] **Step 4: Run full verification across Python & SvelteKit**
 
@@ -846,9 +854,12 @@ git commit -m "feat: add Deck Sync UI with Moxfield diff, optional GitHub commit
 
 ---
 
-## Self-Review Check
+## Live Pilot Gate
 
-- **Spec coverage:** All spec sections covered — models/hashes (T1), Scryfall query split & spoiler detection (T2), Moxfield import/roles/diff CLI (T3), deterministic pre-filter w/ spoiler allowance & no global curve filter (T4), provider-agnostic bear-case-first evaluator w/ Gemini default & no LLM `mode` (T5), Neon Postgres schema, resurfacing, fixed-size queue & flexible `TEXT` triage statuses (T6), `scout.py` + GitHub Actions (T7), SvelteKit + Vercel + Neon + Google OAuth allowlist (T8), FNM/Upgrades/Progress views + drawer + triage API (T9), Deck Sync UI + optional GitHub commit + setup guide (T10).
-- **No stale terms:** Zero `2022`, zero `Turso`, zero `Cloudflare`, zero `passcode`, zero `maybe` status, zero `tier` field.
-- **Type & name consistency:** `oracle_id`, `oracle_hash`, `release_month`, `provisional`, `text_updated`, `needs_review`, `prior_status`, `deck_cards`, `deck_evals`, `card_triage`, `runs` match consistently across SQL, Python, and TypeScript.
-- **Proportion:** 10 focused, bite-sized tasks with clear interfaces and failing tests, no redundant code transcripts.
+Before onboarding the remaining first-wave decks, use one real Commander deck, one real draft set, and one real Moxfield export:
+
+- [ ] Run the Postgres integration suite against a test database and pass the full Python and web verification commands.
+- [ ] Run Scout with a small cap. Confirm it finds an eligible card, the Draft Watchlist uses the selected set's membership, and a second run resumes without repeating committed work. Check Backfill counts distinguish scored pairs from valid filter rejections without counting reprint membership twice.
+- [ ] In the authenticated web UI, triage a card and reload to verify the choice persists. Verify unauthenticated page/API access is denied.
+- [ ] Import a revised export after reviewing the diff. Confirm the next run uses the Neon list and the web no longer recommends a card added to the mainboard. Verify retained roles and the outcome of any requested git mirror.
+- [ ] Record the pilot result before onboarding the remaining Arcades, Killian, Shelob, and Toph decks that were not used for the pilot.
