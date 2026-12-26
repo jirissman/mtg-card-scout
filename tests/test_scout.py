@@ -1,5 +1,7 @@
 import json
 import os
+import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -146,3 +148,50 @@ def test_scout_accepts_structured_output_from_the_gemini_adapter(database):
     with genai.Client(api_key="test-only", vertexai=False, http_options=options) as client:
         assert run_scout(database, DECK, CARD, GeminiAdapter(client, "test-model")) == "saved"
     assert database.execute("SELECT provider, score FROM evaluations").fetchall() == [("gemini", 8)]
+
+
+def test_scout_confirms_a_reused_revision_as_current_after_a_text_revert(database):
+    provider = ControlledProvider()
+    revised = {**CARD, "oracle_text": "Defender, vigilance"}
+    assert run_scout(database, DECK, CARD, provider) == "saved"
+    assert run_scout(database, DECK, revised, provider) == "saved"
+    assert run_scout(database, DECK, CARD, provider) == "reused"
+    assert len(provider.prompts) == 2
+    current = database.execute("""
+        SELECT gameplay_revision FROM evaluations
+        ORDER BY confirmed_at DESC, created_at DESC LIMIT 1
+    """).fetchone()
+    first = database.execute(
+        "SELECT gameplay_revision FROM evaluations ORDER BY created_at LIMIT 1"
+    ).fetchone()
+    assert current == first
+
+
+def test_overlapping_runs_submit_one_provider_call(database):
+    search_path = database.execute("SHOW search_path").fetchone()[0]
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowProvider(ControlledProvider):
+        def evaluate(self, prompt):
+            entered.set()
+            assert release.wait(5)
+            return super().evaluate(prompt)
+
+    provider = SlowProvider()
+    results = []
+
+    def run():
+        with psycopg.connect(os.environ["TEST_DATABASE_URL"], options=f"-c search_path={search_path}") as conn:
+            results.append(run_scout(conn, DECK, CARD, provider))
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    threads[0].start()
+    assert entered.wait(5)
+    threads[1].start()
+    time.sleep(0.5)  # let the second run reach the lock (or, unguarded, the provider)
+    release.set()
+    for thread in threads:
+        thread.join(10)
+    assert sorted(results) == ["reused", "saved"]
+    assert len(provider.prompts) == 1

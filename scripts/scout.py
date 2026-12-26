@@ -44,10 +44,15 @@ def run_scout(
         key=lambda entry: (entry["board"], entry["name"]),
     )
     with conn.transaction():
+        # Serialize overlapping runs on the same key so only one submits to the provider.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("\x1f".join(key),))
         if conn.execute(
-            "SELECT 1 FROM evaluations WHERE (deck_id, card_id, gameplay_revision) = (%s, %s, %s)",
+            """
+            UPDATE evaluations SET confirmed_at = now()
+            WHERE (deck_id, card_id, gameplay_revision) = (%s, %s, %s)
+            """,
             key,
-        ).fetchone():
+        ).rowcount:
             return "reused"
 
         context = json.dumps({
@@ -90,9 +95,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Scout one paper card against one Commander deck")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Apply the initial Scout schema to DATABASE_URL")
-    scout = commands.add_parser("evaluate", help="Evaluate a Scryfall Card JSON against a deck seed")
-    scout.add_argument("--deck", type=Path, required=True)
-    scout.add_argument("--card", type=Path, required=True)
+    evaluate = commands.add_parser("evaluate", help="Evaluate a Scryfall Card JSON against a deck seed")
+    evaluate.add_argument("--deck", type=Path, required=True)
+    evaluate.add_argument("--card", type=Path, required=True)
     args = parser.parse_args()
 
     url = os.getenv("DATABASE_URL")

@@ -168,7 +168,7 @@ SvelteKit Web App on Vercel (mobile-first UI + server API routes, Google OAuth +
     - **Draft Watchlist:** Show `score >= 5` (or any `Sleeper` / `pivot` tagged `>= 4`) so speculative picks to ask drafters for surface reliably.
     - **Upgrades:** Show released, currently legal cards with `score >= 7` by default, filterable from `1` to `10`.
 - **Idempotency & retry:**
-  - Key evaluations on **`(deck_id, oracle_id, oracle_hash)`** (storing `rubric_hash`, `snapshot_hash`, `provider`, and `model` as metadata). Reuse an existing evaluation for that key. Views use the current gameplay revision, not a superseded evaluation.
+  - Key evaluations on **`(deck_id, card_id, gameplay_revision)`** (storing `rubric_hash`, `snapshot_hash`, `provider`, and `model` as metadata). Reuse an existing evaluation for that key. Views use the current gameplay revision, not a superseded evaluation.
   - Checkpoint each successful result immediately. Serialize runs; if the runner loses a provider response or exits before committing the result, that uncommitted call can be repeated.
   - Exponential backoff on HTTP `429` / transient LLM or Scryfall errors; clean exit with saved progress if daily quota is exhausted.
 
@@ -224,7 +224,7 @@ mtg-card-scout/
 
 ## 6. Left to the Builder
 
-- Exact Neon Postgres DDL in `db/schema.sql`, indexes, and migration script (preserving uniqueness on `(deck_id, oracle_id, oracle_hash)`, sticky triage rows, and flexible text status column).
+- Exact Neon Postgres DDL in `db/schema.sql`, indexes, and migration script (preserving uniqueness on `(deck_id, card_id, gameplay_revision)`, sticky triage rows, and flexible text status column).
 - Exact Scryfall `/sets` heuristic for active spoiler windows (e.g., `released_at` within upcoming/recent window + `set_type` filters), verified against live Scryfall responses during implementation.
 - Verify that the released discovery query actually finds the original paper release for cards with unusual release histories, including digital-first cards. Adjust discovery if needed to preserve the first-paper-printing scope.
 - Exact Moxfield export parsing (checking real CSV/text exports for whether custom `#tags`/roles are included, plus DFC names like `Front // Back`, commanders, and sideboards/maybeboards).
@@ -235,7 +235,7 @@ mtg-card-scout/
 
 ## 7. Calls Made by Me (Quick Check Before Approval)
 
-- **No LLM `mode`:** Evaluations run once per `(deck_id, oracle_id, oracle_hash)`; `provisional` is computed in Python and visibility thresholds (`>= 5` / Sleeper/pivot `>= 4` for Draft Watchlist, `>= 7` for upgrades view) live in Python/UI.
+- **No LLM `mode`:** Evaluations run once per `(deck_id, card_id, gameplay_revision)`; `provisional` is computed in Python and visibility thresholds (`>= 5` / Sleeper/pivot `>= 4` for Draft Watchlist, `>= 7` for upgrades view) live in Python/UI.
 - **Bounded queue:** Separate caps on LLM work and scanned pairs, durable filter outcomes, and resumption of unfinished deck slices within each priority tier.
 - **Rubric/snapshot changes:** Separate `rubric_hash` and `snapshot_hash`; retain still-eligible older scores as stale and defer deliberate rescoring.
 - **Flexible triage statuses:** Starting with `new`, `watch`, `ordered`, `dismissed` as plain text (not a locked DB enum) so statuses can evolve with real usage.

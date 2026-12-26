@@ -17,5 +17,7 @@ CREATE TABLE IF NOT EXISTS evaluations (
     summary text NOT NULL,
     unverified boolean NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    -- Refreshed whenever Scout reuses this revision, so the latest confirmation marks the current one.
+    confirmed_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (deck_id, card_id, gameplay_revision)
 );

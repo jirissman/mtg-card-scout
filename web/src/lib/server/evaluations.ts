@@ -31,11 +31,11 @@ export async function readDraftWatchlist(): Promise<Evaluation[]> {
     SELECT deck_id, deck_name, card_id, card_name, score, bucket, chaff_check, unverified
     FROM (
       SELECT DISTINCT ON (deck_id, card_id)
-        deck_id, deck_name, card_id, card_name, score, bucket, chaff_check, unverified, created_at
+        deck_id, deck_name, card_id, card_name, score, bucket, chaff_check, unverified, confirmed_at, created_at
       FROM evaluations
-      ORDER BY deck_id, card_id, created_at DESC, gameplay_revision DESC
+      ORDER BY deck_id, card_id, confirmed_at DESC, created_at DESC, gameplay_revision DESC
     ) AS latest
-    ORDER BY created_at DESC, deck_id, card_id
+    ORDER BY confirmed_at DESC, deck_id, card_id
   `);
   return rows;
 }
