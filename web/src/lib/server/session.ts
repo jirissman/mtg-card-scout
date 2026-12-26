@@ -1,5 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { parseJsonObject } from './json.ts';
+import { z } from 'zod';
+import { parseJson } from './json.ts';
+
+// z.int() accepts only safe integers.
+const SessionClaims = z.object({ email: z.string(), expires: z.int() });
 
 export const SESSION_COOKIE = '__Host-scout-session';
 export const SESSION_SECONDS = 8 * 60 * 60;
@@ -45,14 +49,10 @@ export function isOwnerSession(
   const expected = Buffer.from(sign(payload, secret));
   if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
 
-  const claims = parseJsonObject(Buffer.from(payload, 'base64url').toString());
-  if (!claims) return false;
-  const { email, expires } = claims;
+  const claims = parseJson(SessionClaims, Buffer.from(payload, 'base64url').toString());
   return (
-    typeof email === 'string' &&
-    typeof expires === 'number' &&
-    Number.isSafeInteger(expires) &&
-    expires > Math.floor(Date.now() / 1000) &&
-    isAllowedEmail(email, allowedEmail)
+    claims !== undefined &&
+    claims.expires > Math.floor(Date.now() / 1000) &&
+    isAllowedEmail(claims.email, allowedEmail)
   );
 }

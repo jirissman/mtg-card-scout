@@ -2,22 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { error } from '@sveltejs/kit';
 import { ALLOWED_EMAIL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET } from '$app/env/private';
 import { OAuth2Client } from 'google-auth-library';
-import { parseJsonObject } from './json.ts';
+import { z } from 'zod';
+import { parseJson } from './json.ts';
 import { sessionSecret } from './session.ts';
 
 export const FLOW_COOKIE = '__Host-scout-oauth';
 export const FLOW_SECONDS = 10 * 60;
 
-export type OAuthFlow = { state: string; nonce: string; codeVerifier: string };
+export const OAuthFlow = z.object({ state: z.string(), nonce: z.string(), codeVerifier: z.string() });
+export type OAuthFlow = z.infer<typeof OAuthFlow>;
 
 export function readFlow(cookie: string): OAuthFlow | undefined {
-  const flow = parseJsonObject(cookie);
-  if (!flow) return undefined;
-  const { state, nonce, codeVerifier } = flow;
-  if (typeof state !== 'string' || typeof nonce !== 'string' || typeof codeVerifier !== 'string') {
-    return undefined;
-  }
-  return { state, nonce, codeVerifier };
+  return parseJson(OAuthFlow, cookie);
 }
 
 export function randomToken(): string {
