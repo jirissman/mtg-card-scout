@@ -61,6 +61,7 @@ Vercel project root.
 
 ## Verify without live Google or Gemini credentials
 
+`npm --prefix web install` turns on a pre-commit hook that runs the fast checks.
 The database suites need a disposable UTF-8 Postgres; start a real one in a
 separate terminal (it installs on first run and is deleted on Ctrl-C), then
 export the `TEST_DATABASE_URL` it prints:

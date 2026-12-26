@@ -1,0 +1,11 @@
+#!/bin/sh
+# Fast checks only; the database suites run in CI (#13) or locally via `npm --prefix web run db:test-server`.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+.venv/bin/ruff check .
+.venv/bin/mypy
+.venv/bin/python -m pytest -q
+npm --prefix web run --silent lint
+npm --prefix web run --silent check
+npm --prefix web run --silent test

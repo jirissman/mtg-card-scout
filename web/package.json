@@ -13,7 +13,8 @@
     "lint": "svelte-kit sync && eslint .",
     "test": "vitest run --project unit",
     "test:db": "vitest run --project db",
-    "db:test-server": "node scripts/test-db.ts"
+    "db:test-server": "node scripts/test-db.ts",
+    "prepare": "git -C .. config core.hooksPath .githooks || true"
   },
   "dependencies": {
     "google-auth-library": "^11.4.1",
