@@ -1,7 +1,7 @@
 // Starts a disposable, real PostgreSQL server for the database tests and prints its TEST_DATABASE_URL.
 // The server binaries install on first run into web/.cache, so normal installs and deploys never fetch them.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,18 +22,30 @@ type EmbeddedPostgres = {
 };
 type EmbeddedPostgresClass = new (options: Record<string, unknown>) => EmbeddedPostgres;
 
+// Builds the install beside the cache and renames it into place only when complete,
+// so an interrupted or failed install never leaves a cache that looks ready.
 function install(): void {
   console.log(`Installing embedded-postgres ${VERSION} into ${cacheDir} (first run only)…`);
-  execFileSync('npm', ['install', '--prefix', cacheDir, '--no-audit', '--no-fund', '--ignore-scripts', `embedded-postgres@${VERSION}`], {
-    stdio: 'inherit'
-  });
-  const binaries = join(cacheDir, 'node_modules', '@embedded-postgres', `${process.platform}-${process.arch}`);
-  const hydrate = join(binaries, 'scripts', 'hydrate-symlinks.js');
-  if (existsSync(hydrate)) execFileSync(process.execPath, [hydrate], { cwd: binaries, stdio: 'inherit' });
+  const partial = `${cacheDir}.partial`;
+  rmSync(partial, { recursive: true, force: true });
+  try {
+    execFileSync('npm', ['install', '--prefix', partial, '--no-audit', '--no-fund', '--ignore-scripts', `embedded-postgres@${VERSION}`], {
+      stdio: 'inherit'
+    });
+    const binaries = join(partial, 'node_modules', '@embedded-postgres', `${process.platform}-${process.arch}`);
+    const hydrate = join(binaries, 'scripts', 'hydrate-symlinks.js');
+    if (existsSync(hydrate)) execFileSync(process.execPath, [hydrate], { cwd: binaries, stdio: 'inherit' });
+    renameSync(partial, cacheDir);
+  } finally {
+    rmSync(partial, { recursive: true, force: true });
+  }
 }
 
 const manifest = join(cacheDir, 'node_modules', 'embedded-postgres', 'package.json');
-if (!existsSync(manifest)) install();
+if (!existsSync(manifest)) {
+  rmSync(cacheDir, { recursive: true, force: true });
+  install();
+}
 const entry = createRequire(manifest).resolve('embedded-postgres');
 const { default: Postgres } = (await import(pathToFileURL(entry).href)) as { default: EmbeddedPostgresClass };
 
