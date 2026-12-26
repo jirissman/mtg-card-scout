@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && svelte-check --tsconfig ./tsconfig.json --tsgo",
     "lint": "svelte-kit sync && eslint .",
     "test": "vitest run --project unit",
     "test:db": "vitest run --project db",
