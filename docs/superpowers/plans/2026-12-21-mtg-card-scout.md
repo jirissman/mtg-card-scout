@@ -6,7 +6,7 @@
 
 **Architecture:** A GitHub Actions Python 3.12 pipeline discovers paper-legal first printings, fetches draft-set membership (including reprints), and refreshes release and legality data separately. It checkpoints per-deck filter outcomes and mode-independent evaluations in Neon Postgres, with separate bounds for LLM work and scanned pairs. An authenticated SvelteKit app on Vercel serves the Draft Watchlist, Upgrades, triage, Backfill progress, and Neon-authoritative Deck Sync with optional GitHub mirroring.
 
-**Tech Stack:** Python 3.12 (`httpx`, `psycopg[binary]`, `pydantic`, `google-genai`, `pytest`), Neon Serverless Postgres, GitHub Actions, SvelteKit (TypeScript, `@sveltejs/adapter-vercel`, `@neondatabase/serverless`, `vitest`).
+**Tech Stack:** Python 3.12 (`httpx`, `psycopg[binary]`, `pydantic`, `google-genai`, `pytest`), Neon Serverless Postgres, GitHub Actions, SvelteKit (TypeScript, deployed to Vercel, server-only Postgres access, `vitest`).
 
 **Spec:** [2026-12-21-mtg-card-scout-design.md](../specs/2026-12-21-mtg-card-scout-design.md)
 
@@ -52,15 +52,12 @@
 - `scripts/scout.py` — CLI entry point tying together Scryfall ingest → queue → pre-filter → evaluator → immediate checkpoint upsert → optional Markdown summary.
 - `.github/workflows/scout.yml` — Scheduled cron + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `max_evals`).
 - `decks/manifest.example.json`, `decks/example.md` — Template deck config/rubric ready to copy when seeding the first-wave decks (Arcades, Killian, Shelob, Toph).
-- `web/` — SvelteKit TypeScript app (`@sveltejs/adapter-vercel`):
-  - `web/src/lib/config/statuses.ts` — Editable status list (`new`, `watch`, `ordered`, `dismissed`).
-  - `web/src/lib/server/db.ts` — Server-only Neon Postgres query module.
-  - `web/src/lib/server/auth.ts` — Google OAuth flow + HMAC-signed `HttpOnly` cookie + `ALLOWED_EMAIL` check.
-  - `web/src/lib/server/moxfield.ts` — Shared TS Moxfield parser & diff helper for the Deck Sync UI.
-  - `web/src/lib/server/github.ts` — Optional GitHub snapshot mirror for saved decklists and roles.
-  - `web/src/hooks.server.ts` — Global session guard requiring auth on all non-auth routes.
+- `web/` — SvelteKit TypeScript app deployed to Vercel. Use the framework's current conventions for file layout; the plan names responsibilities, not files:
+  - An editable status list (`new`, `watch`, `ordered`, `dismissed`) that the UI never hardcodes.
+  - Server-only modules for Postgres queries, owner sign-in and sessions, the Moxfield parser and diff, and the optional GitHub snapshot mirror.
+  - A global guard that requires the owner's session on every route except sign-in.
   - Routes: `/login`, `/auth/google`, `/auth/callback`, `/auth/logout`, `/` (Draft Watchlist), `/upgrades`, `/progress`, `/sync`, `/api/cards`, `/api/triage`, `/api/progress`, `/api/decks/[id]/preview`, `/api/decks/[id]/import`.
-  - Components: `CardTile.svelte`, `CardDetailDrawer.svelte`, `StatusButtons.svelte`, `NavBar.svelte`.
+  - Components for the nav bar, card tile, card detail drawer, and status buttons.
 - `tests/` — Pytest suite mirroring `scripts/`.
 
 ---
@@ -682,85 +679,58 @@ git commit -m "feat: add scout pipeline runner and GitHub Actions workflow"
 
 ---
 
-### Task 8: SvelteKit Scaffolding, Neon Client & Google OAuth Allowlist Auth
+### Task 8: SvelteKit App & Google Sign-In Allowlist
 
-**Files:**
-- Create: `web/` SvelteKit TypeScript app deployed with `@sveltejs/adapter-vercel` (use the framework's current scaffolding and config layout)
-- Create: `web/src/lib/server/db.ts`
-- Create: `web/src/lib/server/auth.ts`
-- Create: `web/src/hooks.server.ts`
-- Create: `web/src/routes/login/+page.svelte`
-- Create: `web/src/routes/auth/google/+server.ts`
-- Create: `web/src/routes/auth/callback/+server.ts`
-- Create: `web/src/routes/auth/logout/+server.ts`
-- Test: `web/src/lib/server/auth.test.ts`
+**Outcome:** A SvelteKit TypeScript app in `web/`, deployed to Vercel, that only the owner can use.
 
 **Interfaces:**
-- Consumes: Neon Postgres schema from `db/schema.sql`; env vars `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL`, `SESSION_SECRET`.
+- Consumes: the Postgres schema in `db/schema.sql`; env vars `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL`, `SESSION_SECRET`.
 - Produces:
-  - `web/src/lib/server/auth.ts`:
-    - `createSessionCookie(email: string, secret: string, nowMs?: number) -> string` (HMAC-SHA256 signed payload with expiry)
-    - `verifySessionCookie(token: string | undefined, secret: string, allowedEmail: string, nowMs?: number) -> { email: string } | null`
-    - `isEmailAllowed(email: string | undefined, allowedEmail: string) -> boolean` (case-insensitive exact match, timing-safe comparison)
-    - `buildGoogleAuthUrl(clientId: string, redirectUri: string, state: string) -> string`
-  - `web/src/hooks.server.ts`: allows `/login` and `/auth/*` publicly; returns `401` for unauthenticated `/api/*` requests and redirects page requests to `/login`.
-  - `web/src/lib/server/db.ts`: server-only `getSql()` using `@neondatabase/serverless`, reading `DATABASE_URL` from SvelteKit's private environment.
+  - Google sign-in (`/login`, `/auth/google`, `/auth/callback`, `/auth/logout`) that admits only the verified `ALLOWED_EMAIL` and issues a signed, expiring, `HttpOnly` session cookie.
+  - A global guard: sign-in routes are public; unauthenticated `/api/*` and page-data requests get `401`; other page requests redirect to `/login`.
+  - Server-only Postgres access reading `DATABASE_URL` from private env, so the URL never reaches client bundles.
 
-- [ ] **Step 1: Scaffold `web/` with SvelteKit + `@sveltejs/adapter-vercel` + `@neondatabase/serverless` + `vitest` and write failing auth tests in `web/src/lib/server/auth.test.ts`**
+- [ ] **Step 1: Scaffold `web/` with the framework's current tooling and write failing session and access tests**
 
 Test cases:
-- Valid signed cookie for `ALLOWED_EMAIL` verifies and returns `{ email }`.
-- Tampered signature, expired cookie, missing cookie, or wrong email returns `null`.
-- `isEmailAllowed("Owner@Example.com", "owner@example.com")` is `true`; `"other@example.com"` is `false`.
+- A session for the allowed email is accepted until it expires.
+- A tampered, expired, missing, foreign-key-signed, or other-email session is rejected.
+- Email matching is case-insensitive (`Owner@Example.com` matches `owner@example.com`).
+- Anonymous requests to pages, page data, and `/api` are denied.
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
-Run: `npm --prefix web test -- --run`
-Expected: FAIL (`auth.ts` missing).
+Run: `npm --prefix web test`
+Expected: FAIL.
 
-- [ ] **Step 3: Implement `auth.ts`, `db.ts`, `hooks.server.ts`, and auth routes**
+- [ ] **Step 3: Implement sign-in, sessions, the guard, and Postgres access**
 
 Key details:
-- Use Web Crypto / Node `crypto` HMAC-SHA256 + `timingSafeEqual` (zero heavy auth framework dependency).
-- OAuth callback validates `state` cookie (CSRF protection), exchanges `code` with Google's token endpoint, verifies `id_token` / `userinfo` email (`email_verified === true`), rejects non-allowlisted email with `403`, sets `HttpOnly; SameSite=Lax; Secure` (in prod) cookie.
-- All DB access lives under `src/lib/server/` so SvelteKit guarantees `DATABASE_URL` can never enter client bundles.
+- Use maintained libraries for Google OAuth and session signing rather than hand-rolled crypto, and validate env and untrusted input with schemas where they enter the app.
+- The callback validates `state` (CSRF), uses PKCE and a nonce, requires `email_verified === true`, rejects non-allowlisted email with `403`, and sets a `Secure; HttpOnly; SameSite=Lax` cookie.
 
 - [ ] **Step 4: Run vitest and verify check/build**
 
-Run: `npm --prefix web test -- --run && npm --prefix web run check`
+Run: `npm --prefix web test && npm --prefix web run check && npm --prefix web run build`
 Expected: PASS, 0 TypeScript/Svelte errors.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add web/
-git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Google OAuth"
+git commit -m "feat: scaffold SvelteKit app on Vercel with Google sign-in allowlist"
 ```
 
 ---
 
 ### Task 9: Core Scouting Views & Card Detail / Triage API
 
-**Files:**
-- Create: `web/src/lib/config/statuses.ts`
-- Create: `web/src/lib/server/queries.ts`
-- Create: `web/src/routes/api/cards/+server.ts`
-- Create: `web/src/routes/api/triage/+server.ts`
-- Create: `web/src/routes/api/progress/+server.ts`
-- Create: `web/src/lib/components/NavBar.svelte`
-- Create: `web/src/lib/components/StatusButtons.svelte`
-- Create: `web/src/lib/components/CardTile.svelte`
-- Create: `web/src/lib/components/CardDetailDrawer.svelte`
-- Create: `web/src/routes/+layout.svelte`
-- Create: `web/src/routes/+page.server.ts` & `+page.svelte` (Draft Watchlist)
-- Create: `web/src/routes/upgrades/+page.server.ts` & `+page.svelte` (Upgrades / Online Order)
-- Create: `web/src/routes/progress/+page.server.ts` & `+page.svelte` (Backfill & Runs)
-- Test: `web/src/lib/server/queries.test.ts`
+**Outcome:** Mobile-first Draft Watchlist (`/`), Upgrades (`/upgrades`), and Progress (`/progress`) views, a card detail drawer, and the triage API.
 
 **Interfaces:**
-- Consumes: `web/src/lib/server/db.ts`, `db/schema.sql`.
+- Consumes: Task 8's server-only Postgres access and `db/schema.sql`.
 - Produces:
-  - `STATUSES` in `statuses.ts`: `["new", "watch", "ordered", "dismissed"]` (single editable list + labels/colors; UI never hardcodes status enums).
+  - One editable status list: `["new", "watch", "ordered", "dismissed"]` with labels and colors; the UI never hardcodes status enums.
   - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `verdict`, `role`, `pivot`, `minScore`, `includeDismissed`.
     - `view=fnm` joins selected draft-set membership, shows provisional spoilers when eligible, and defaults to `score >= 5` OR `((verdict = 'Sleeper' OR pivot = true) AND score >= 4)`. Browsing never triggers a run.
     - `view=upgrades` uses first-printing set/month for filtering, requires released and currently legal cards, and defaults to `score >= 7`.
@@ -768,9 +738,9 @@ git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Googl
   - `POST /api/triage` JSON body: `{ deck_id, oracle_id, status, oracle_hash }` — conditionally upserts against the current gameplay revision, clears `needs_review`, and records `last_seen_oracle_hash`. Return `409` for a stale revision without changing review state.
   - `GET /api/progress`: returns counts and `% complete` by first-printing month and set, plus latest runs. Denominator: tracked first-printing cards × active decks within scope. Numerator: pairs with a valid filter rejection or still-reusable evaluation. An empty scope is not reported as 100% complete.
 
-- [ ] **Step 1: Write failing tests in `web/src/lib/server/queries.test.ts`**
+- [ ] **Step 1: Write failing web tests for the view filters and triage API**
 
-Test lens filter builder:
+Test cases:
 - `fnm` default includes `score=5`, includes `Sleeper` with `score=4`, includes `pivot=true` with `score=4`, excludes `Skip` with `score=4`.
 - Default Upgrades excludes provisional and ineligible cards even with a high score. A low-scoring dismissed card with a current `needs_review` flag resurfaces with `"Text updated"` in the matching set/deck but cannot bypass eligibility or release requirements.
 - A newly added mainboard card disappears without deleting triage; a still-eligible card evaluated against an older snapshot stays visible with a stale-context indicator.
@@ -778,19 +748,19 @@ Test lens filter builder:
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
-Run: `npm --prefix web test -- --run`
+Run: `npm --prefix web test`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `statuses.ts`, `queries.ts`, API routes, components, and the three mobile-first views**
+- [ ] **Step 3: Implement the status list, queries, API routes, components, and the three views**
 
 Key details:
-- Mobile-first layout: sticky bottom or compact top `NavBar` (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `verdict`/`score`/`role`/`provisional`/`Text updated` badges, `bear_case` bear case readable at a glance, one-tap status buttons.
-- `CardDetailDrawer` shows all card faces (full Oracle text), `bear_case`, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
+- Mobile-first layout: sticky bottom or compact top nav bar (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `verdict`/`score`/`role`/`provisional`/`Text updated` badges, the bear case readable at a glance, one-tap status buttons.
+- The card detail drawer shows all card faces (full Oracle text), the bear case, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
 - Do **not** include any V2 trigger button yet (leave clean comment/route placeholder note only if needed).
 
 - [ ] **Step 4: Run vitest, type check, and production build**
 
-Run: `npm --prefix web test -- --run && npm --prefix web run check && npm --prefix web run build`
+Run: `npm --prefix web test && npm --prefix web run check && npm --prefix web run build`
 Expected: PASS, clean Vercel build.
 
 - [ ] **Step 5: Commit**
@@ -804,25 +774,18 @@ git commit -m "feat: add Draft Watchlist, Upgrades, Progress views, detail drawe
 
 ### Task 10: Deck Sync UI (Paste/Upload + Diff + Optional GitHub Commit) & Setup Guide
 
-**Files:**
-- Create: `web/src/lib/server/moxfield.ts`
-- Create: `web/src/lib/server/github.ts`
-- Create: `web/src/routes/api/decks/[id]/preview/+server.ts`
-- Create: `web/src/routes/api/decks/[id]/import/+server.ts`
-- Create: `web/src/routes/sync/+page.server.ts` & `+page.svelte`
-- Create: `README.md`
-- Test: `web/src/lib/server/moxfield.test.ts`
+**Outcome:** A `/sync` page and deck preview/import API that save a reviewed Moxfield export as the Live Decklist, optionally mirrored to GitHub, plus a setup guide in `README.md`.
 
 **Interfaces:**
-- Consumes: `web/src/lib/server/db.ts`, `web/src/lib/server/auth.ts`, env `GITHUB_SNAPSHOT_TOKEN` (optional).
+- Consumes: Task 8's Postgres access and owner session; env `GITHUB_SNAPSHOT_TOKEN` (optional).
 - Produces:
-  - `web/src/lib/server/moxfield.ts`: parser and diff matching the Python contract, including board-qualified entries, row errors, and absent vs. explicitly edited roles.
-  - `web/src/lib/server/github.ts`: optionally mirror the saved list **and roles** in one GitHub commit in a format that can also seed a fresh deck. Do not mirror the raw upload when it differs from what was saved.
+  - A server-only Moxfield parser and diff matching the Python contract, including board-qualified entries, row errors, and absent vs. explicitly edited roles.
+  - A server-only GitHub mirror that optionally commits the saved list **and roles** in one GitHub commit in a format that can also seed a fresh deck. Do not mirror the raw upload when it differs from what was saved.
   - `POST /api/decks/[id]/preview`: parses pasted text or uploaded CSV, returns the full diff, card count, row errors, and the deck revision being compared, without modifying DB.
   - `POST /api/decks/[id]/import`: recompute and validate the reviewed replacement against the current deck revision, require explicit partial confirmation if there were row errors, then save list and roles transactionally. Report the live save and mirror result separately (`not_requested`, `committed`, or `failed`); a requested mirror failure is visible and does not undo the DB save.
   - `README.md`: concise end-to-end setup guide covering: (1) free Google AI Studio `GEMINI_API_KEY` creation, (2) Neon Postgres provisioning & `db/schema.sql`, (3) Google OAuth client + `ALLOWED_EMAIL`, (4) Vercel deployment & env vars, (5) GitHub Actions secrets, (6) seeding the first-wave decks & running `scout.py` / `import_deck.py`.
 
-- [ ] **Step 1: Write failing tests in `web/src/lib/server/moxfield.test.ts`**
+- [ ] **Step 1: Write failing web tests for the Moxfield parser, diff, and import rules**
 
 Test cases:
 - Run the shared Python/TypeScript fixtures for tags, board membership, DFC names, tagless role preservation, row errors, and exact diffs.
@@ -830,10 +793,10 @@ Test cases:
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
-Run: `npm --prefix web test -- --run`
+Run: `npm --prefix web test`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `moxfield.ts`, `github.ts`, preview/import endpoints, `/sync` page, and `README.md`**
+- [ ] **Step 3: Implement the parser, mirror, preview/import endpoints, `/sync` page, and `README.md`**
 
 Key details:
 - `/sync` lets the user select a deck, paste Moxfield text or drop a CSV file, click **Preview Diff** to inspect `+Added`, `-Cut`, and `~Role Changes`, inline-edit card role tags before saving, and toggle "Also commit snapshot to GitHub" (shown when `GITHUB_SNAPSHOT_TOKEN` is configured).
@@ -842,7 +805,7 @@ Key details:
 
 - [ ] **Step 4: Run full verification across Python & SvelteKit**
 
-Run: `pytest tests/ -v && npm --prefix web test -- --run && npm --prefix web run check && npm --prefix web run build`
+Run: `pytest tests/ -v && npm --prefix web test && npm --prefix web run check && npm --prefix web run build`
 Expected: PASS across both Python and web suites, clean build.
 
 - [ ] **Step 5: Commit**
