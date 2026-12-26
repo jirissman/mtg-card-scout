@@ -685,7 +685,7 @@ git commit -m "feat: add scout pipeline runner and GitHub Actions workflow"
 ### Task 8: SvelteKit Scaffolding, Neon Client & Google OAuth Allowlist Auth
 
 **Files:**
-- Create: `web/` SvelteKit TypeScript project (`package.json`, `svelte.config.js` w/ `@sveltejs/adapter-vercel`, `vite.config.ts`, `tsconfig.json`, `src/app.html`, `src/app.css`, `src/app.d.ts`)
+- Create: `web/` SvelteKit TypeScript project (`package.json`, `svelte.config.ts` w/ `@sveltejs/adapter-vercel`, `vite.config.ts`, `tsconfig.json`, `src/app.html`, `src/app.css`, `src/app.d.ts`)
 - Create: `web/src/lib/server/db.ts`
 - Create: `web/src/lib/server/auth.ts`
 - Create: `web/src/hooks.server.ts`

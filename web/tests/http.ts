@@ -8,6 +8,7 @@ export async function startApp() {
   });
   onTestFinished(() => server.close());
   await server.listen();
-  const origin = server.resolvedUrls.local[0];
-  return (path, headers) => fetch(new URL(path, origin), { redirect: 'manual', headers });
+  const origin = server.resolvedUrls?.local[0];
+  if (!origin) throw new Error('Vite dev server did not report a local URL');
+  return (path: string, headers?: HeadersInit) => fetch(new URL(path, origin), { redirect: 'manual', headers });
 }

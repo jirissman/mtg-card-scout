@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { startApp } from './http.js';
+import { startApp } from './http';
 
 test('anonymous requests are denied Watchlist HTML, page data and private API paths', async () => {
   const request = await startApp();

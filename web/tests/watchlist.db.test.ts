@@ -3,12 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { OAuth2Client } from 'google-auth-library';
 import pg from 'pg';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { startApp } from './http.js';
+import { startApp } from './http';
 
 test('a verified owner sees the latest persisted Evaluation per deck and card after reload', async () => {
-  expect(process.env.TEST_DATABASE_URL, 'set TEST_DATABASE_URL to a disposable Postgres database').toBeTruthy();
+  const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+  if (!testDatabaseUrl) throw new Error('set TEST_DATABASE_URL to a disposable Postgres database');
   const schema = `watchlist_test_${randomUUID().replaceAll('-', '')}`;
-  const dbUrl = new URL(process.env.TEST_DATABASE_URL);
+  const dbUrl = new URL(testDatabaseUrl);
   const db = new pg.Client({ connectionString: dbUrl.href });
   await db.connect();
   onTestFinished(async () => {
@@ -50,7 +51,7 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
     const oauth = await request('/auth/google');
     expect(oauth.status).toBe(303);
     expect(oauth.headers.get('cache-control')).toBe('no-store');
-    const authorization = new URL(oauth.headers.get('location'));
+    const authorization = new URL(oauth.headers.get('location') ?? '');
     expect(authorization.origin).toBe('https://accounts.google.com');
     expect(authorization.searchParams.get('code_challenge_method')).toBe('S256');
     expect(authorization.searchParams.get('redirect_uri')).toBe(new URL('/auth/callback', oauth.url).href);
@@ -67,7 +68,7 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   let claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true };
   const exchange = vi.spyOn(OAuth2Client.prototype, 'getToken').mockImplementation(async ({ code, codeVerifier }) => {
     expect(code).toBe('offline-code');
-    expect(createHash('sha256').update(codeVerifier).digest('base64url')).toBe(flow.challenge);
+    expect(createHash('sha256').update(codeVerifier ?? '').digest('base64url')).toBe(flow.challenge);
     return { tokens: { id_token: 'offline-id-token' } };
   });
   vi.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockImplementation(async (options) => {
@@ -96,7 +97,7 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   for (const attribute of [/;\s*Secure/i, /;\s*HttpOnly/i, /;\s*SameSite=Lax/i, /;\s*Max-Age=28800/i]) {
     expect(sessionCookie).toMatch(attribute);
   }
-  const cookie = sessionCookie.split(';')[0];
+  const cookie = sessionCookie?.split(';')[0] ?? '';
   expect((await request('/', { cookie: `${cookie}x` })).status).toBe(303);
 
   const page = await request('/', { cookie });
