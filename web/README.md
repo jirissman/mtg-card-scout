@@ -35,6 +35,7 @@ callback URI if you want Google sign-in there.
 Run these from `web/`:
 
 ```sh
+npm run lint
 npm run check
 npm test
 TEST_DATABASE_URL='postgresql://…' npm run test:db

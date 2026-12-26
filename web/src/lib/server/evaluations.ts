@@ -24,7 +24,9 @@ export async function readDraftWatchlist(): Promise<Evaluation[]> {
       enableChannelBinding: true,
       allowExitOnIdle: true
     });
-    pool.on('error', () => console.error('An idle Draft Watchlist database connection failed.'));
+    pool.on('error', () => {
+      console.error('An idle Draft Watchlist database connection failed.');
+    });
   }
 
   const { rows } = await pool.query<Evaluation>(`

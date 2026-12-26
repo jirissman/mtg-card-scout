@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { OAuth2Client } from 'google-auth-library';
+import { LoginTicket, OAuth2Client, type GetTokenOptions, type TokenPayload } from 'google-auth-library';
 import pg from 'pg';
-import { expect, onTestFinished, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi, type MockInstance } from 'vitest';
 import { startApp } from './http';
 
 test('a verified owner sees the latest persisted Evaluation per deck and card after reload', async () => {
@@ -58,22 +58,33 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
     const state = authorization.searchParams.get('state');
     const nonce = authorization.searchParams.get('nonce');
     const challenge = authorization.searchParams.get('code_challenge');
-    expect(state && nonce && challenge).toBeTruthy();
+    if (!state || !nonce || !challenge) throw new Error('Google authorization URL is missing PKCE or nonce values');
     const cookie = oauth.headers.getSetCookie()[0].split(';')[0];
     return { callback: `/auth/callback?code=offline-code&state=${state}`, nonce, challenge, cookie };
   }
 
   // Stand in only for the two Google network operations, not the app's callback or session.
   let flow = await beginSignIn();
-  let claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true };
-  const exchange = vi.spyOn(OAuth2Client.prototype, 'getToken').mockImplementation(async ({ code, codeVerifier }) => {
+  const ownerClaims = (overrides: Partial<TokenPayload> = {}): TokenPayload => ({
+    iss: 'https://accounts.google.com', sub: 'owner', aud: 'offline-client-id', iat: 0, exp: 0,
+    nonce: flow.nonce, email: 'owner@example.test', email_verified: true, ...overrides
+  });
+  let claims = ownerClaims();
+  // getToken and verifyIdToken are overloaded with callback forms; spy on the promise forms the app uses.
+  const exchange = vi.spyOn(OAuth2Client.prototype, 'getToken') as unknown as MockInstance<
+    (options: GetTokenOptions) => Promise<{ tokens: { id_token: string } }>
+  >;
+  exchange.mockImplementation(({ code, codeVerifier }) => {
     expect(code).toBe('offline-code');
     expect(createHash('sha256').update(codeVerifier ?? '').digest('base64url')).toBe(flow.challenge);
-    return { tokens: { id_token: 'offline-id-token' } };
+    return Promise.resolve({ tokens: { id_token: 'offline-id-token' } });
   });
-  vi.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockImplementation(async (options) => {
+  const verify = vi.spyOn(OAuth2Client.prototype, 'verifyIdToken') as unknown as MockInstance<
+    (options: { idToken: string; audience: string }) => Promise<LoginTicket>
+  >;
+  verify.mockImplementation((options) => {
     expect(options).toEqual({ idToken: 'offline-id-token', audience: 'offline-client-id' });
-    return { getPayload: () => claims };
+    return Promise.resolve(new LoginTicket(undefined, claims));
   });
 
   const badState = await request('/auth/callback?code=offline-code&state=wrong', { cookie: flow.cookie });
@@ -81,14 +92,14 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   expect(exchange).not.toHaveBeenCalled();
   for (const rejected of [{ email_verified: false }, { email: 'not-owner@example.test' }, { nonce: 'different-nonce' }]) {
     flow = await beginSignIn();
-    claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true, ...rejected };
+    claims = ownerClaims(rejected);
     const denied = await request(flow.callback, { cookie: flow.cookie });
     expect(denied.status).toBe(403);
     expect(denied.headers.getSetCookie().some((cookie) => cookie.startsWith('__Host-scout-session='))).toBe(false);
   }
 
   flow = await beginSignIn();
-  claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true };
+  claims = ownerClaims();
   const signedIn = await request(flow.callback, { cookie: flow.cookie });
   expect(signedIn.status).toBe(303);
   expect(signedIn.headers.get('location')).toBe('/');

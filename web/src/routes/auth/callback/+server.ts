@@ -1,7 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import type { TokenPayload } from 'google-auth-library';
-import { FLOW_COOKIE, googleClient } from '$lib/server/google';
+import { FLOW_COOKIE, googleClient, readFlow } from '$lib/server/google';
 import {
   cookieOptions, isAllowedEmail, issueOwnerSession, SESSION_COOKIE, SESSION_SECONDS
 } from '$lib/server/session';
@@ -16,14 +16,8 @@ export const GET: RequestHandler = async ({ cookies, url }) => {
     error(403, 'Sign-in could not be completed.');
   }
 
-  let flow: { state: string; nonce: string; codeVerifier: string };
-  try {
-    flow = JSON.parse(flowCookie);
-  } catch {
-    error(403, 'Sign-in could not be completed.');
-  }
-  if (!flow || flow.state !== returnedState || typeof flow.nonce !== 'string' ||
-      typeof flow.codeVerifier !== 'string') {
+  const flow = readFlow(flowCookie);
+  if (flow?.state !== returnedState) {
     error(403, 'Sign-in could not be completed.');
   }
 

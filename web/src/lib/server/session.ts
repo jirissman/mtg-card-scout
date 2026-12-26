@@ -35,17 +35,22 @@ export function isOwnerSession(
 ): boolean {
   const secret = sessionSecret(configuredSecret);
   if (!token || !secret) return false;
-  const [payload, signature, extra] = token.split('.');
-  if (!payload || !signature || extra !== undefined) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, signature] = parts;
+  if (!payload || !signature) return false;
 
   const supplied = Buffer.from(signature);
   const expected = Buffer.from(sign(payload, secret));
   if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
 
   try {
-    const { email, expires } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    const claims: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    if (typeof claims !== 'object' || claims === null) return false;
+    const { email, expires } = claims as Record<string, unknown>;
     return (
       typeof email === 'string' &&
+      typeof expires === 'number' &&
       Number.isSafeInteger(expires) &&
       expires > Math.floor(Date.now() / 1000) &&
       isAllowedEmail(email, allowedEmail)
