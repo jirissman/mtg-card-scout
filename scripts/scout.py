@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import psycopg
 from google import genai
@@ -21,8 +21,8 @@ def fingerprint(value: object) -> str:
 
 def run_scout(
     conn: psycopg.Connection,
-    deck_input: dict,
-    card_input: dict,
+    deck_input: dict[str, Any],
+    card_input: dict[str, Any],
     provider: EvaluationProvider,
 ) -> Literal["saved", "reused"]:
     deck = DeckConfig.model_validate(deck_input)

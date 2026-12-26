@@ -2,7 +2,9 @@ import json
 import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -18,7 +20,7 @@ from scripts.scout import run_scout
 
 
 @pytest.fixture
-def database():
+def database() -> Iterator[psycopg.Connection]:
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set TEST_DATABASE_URL to run Scout against Postgres")
@@ -37,11 +39,11 @@ class ControlledProvider:
     name = "controlled"
     model = "test-model"
 
-    def __init__(self, score=8):
-        self.prompts = []
+    def __init__(self, score: int = 8) -> None:
+        self.prompts: list[str] = []
         self.score = score
 
-    def evaluate(self, prompt):
+    def evaluate(self, prompt: str) -> str:
         self.prompts.append(prompt)
         return json.dumps({
             "chaff_check": "Does little when drawn late.",
@@ -54,14 +56,14 @@ class ControlledProvider:
         })
 
 
-DECK = {
+DECK: dict[str, Any] = {
     "id": "wall-deck",
     "name": "Wall Deck",
     "color_identity": ["W", "U"],
     "rubric": "Favor cheap defenders.",
     "seed": [{"name": "Existing Wall", "roles": ["Card Draw"]}],
 }
-CARD = {
+CARD: dict[str, Any] = {
     "oracle_id": "f0f445d0-38ff-44cb-96c2-e081d53b02f7",
     "name": "Test Wall",
     "games": ["paper"],
@@ -76,7 +78,7 @@ CARD = {
 }
 
 
-def test_scout_saves_and_reuses_evaluation_across_printings(database):
+def test_scout_saves_and_reuses_evaluation_across_printings(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
     assert run_scout(database, DECK, CARD, provider) == "saved"
     assert run_scout(database, DECK, {**CARD, "set": "new"}, provider) == "reused"
@@ -94,7 +96,7 @@ def test_scout_saves_and_reuses_evaluation_across_printings(database):
     ]
 
 
-def test_scout_marks_missing_decklist_unverified_and_validates_before_saving(database):
+def test_scout_marks_missing_decklist_unverified_and_validates_before_saving(database: psycopg.Connection) -> None:
     deck = {key: value for key, value in DECK.items() if key != "seed"}
     with pytest.raises(ValidationError, match="score"):
         run_scout(database, deck, CARD, ControlledProvider(score=11))
@@ -104,9 +106,9 @@ def test_scout_marks_missing_decklist_unverified_and_validates_before_saving(dat
     ]
 
 
-def test_scout_saves_a_distinct_evaluation_for_a_changed_back_face(database):
+def test_scout_saves_a_distinct_evaluation_for_a_changed_back_face(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
-    card = {
+    card: dict[str, Any] = {
         **CARD,
         "layout": "transform",
         "name": "Test Wall // Test Ruins",
@@ -125,7 +127,7 @@ def test_scout_saves_a_distinct_evaluation_for_a_changed_back_face(database):
     assert database.execute("SELECT count(DISTINCT gameplay_revision) FROM evaluations").fetchone() == (2,)
 
 
-def test_scout_does_not_submit_an_ineligible_card_even_with_a_saved_score(database):
+def test_scout_does_not_submit_an_ineligible_card_even_with_a_saved_score(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
     assert run_scout(database, DECK, CARD, provider) == "saved"
     with pytest.raises(ValueError, match="legal in Commander"):
@@ -133,8 +135,8 @@ def test_scout_does_not_submit_an_ineligible_card_even_with_a_saved_score(databa
     assert len(provider.prompts) == 1
 
 
-def test_scout_accepts_structured_output_from_the_gemini_adapter(database):
-    def respond(request):
+def test_scout_accepts_structured_output_from_the_gemini_adapter(database: psycopg.Connection) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
         config = json.loads(request.content)["generationConfig"]
         assert config["responseMimeType"] == "application/json"
         schema = config["responseJsonSchema"]
@@ -150,7 +152,7 @@ def test_scout_accepts_structured_output_from_the_gemini_adapter(database):
     assert database.execute("SELECT provider, score FROM evaluations").fetchall() == [("gemini", 8)]
 
 
-def test_scout_confirms_a_reused_revision_as_current_after_a_text_revert(database):
+def test_scout_confirms_a_reused_revision_as_current_after_a_text_revert(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
     revised = {**CARD, "oracle_text": "Defender, vigilance"}
     assert run_scout(database, DECK, CARD, provider) == "saved"
@@ -167,21 +169,23 @@ def test_scout_confirms_a_reused_revision_as_current_after_a_text_revert(databas
     assert current == first
 
 
-def test_overlapping_runs_submit_one_provider_call(database):
-    search_path = database.execute("SHOW search_path").fetchone()[0]
+def test_overlapping_runs_submit_one_provider_call(database: psycopg.Connection) -> None:
+    row = database.execute("SHOW search_path").fetchone()
+    assert row
+    search_path = row[0]
     entered = threading.Event()
     release = threading.Event()
 
     class SlowProvider(ControlledProvider):
-        def evaluate(self, prompt):
+        def evaluate(self, prompt: str) -> str:
             entered.set()
             assert release.wait(5)
             return super().evaluate(prompt)
 
     provider = SlowProvider()
-    results = []
+    results: list[str] = []
 
-    def run():
+    def run() -> None:
         with psycopg.connect(os.environ["TEST_DATABASE_URL"], options=f"-c search_path={search_path}") as conn:
             results.append(run_scout(conn, DECK, CARD, provider))
 

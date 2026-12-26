@@ -16,7 +16,7 @@ Gemini. Keep credentials and any private deck files out of git.
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[test]'
+python -m pip install -e '.[test,lint]'
 python -m scripts.scout init-db
 ```
 
@@ -65,7 +65,10 @@ Set `TEST_DATABASE_URL` to a disposable UTF-8 Postgres database with permission
 to create schemas. The integration tests use isolated schemas.
 
 ```sh
+ruff check .
+mypy
 python -m pytest
+npm --prefix web run lint
 npm --prefix web test
 npm --prefix web run test:db
 npm --prefix web run check

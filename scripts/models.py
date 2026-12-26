@@ -1,8 +1,7 @@
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-
 
 Color = Literal["W", "U", "B", "R", "G"]
 
@@ -50,7 +49,7 @@ class Card(CardFace):
     keywords: list[str] = Field(default_factory=list)
     card_faces: list[CardFace] | None = None
 
-    def gameplay(self) -> dict:
+    def gameplay(self) -> dict[str, Any]:
         faces = self.card_faces or [self]
         return {
             "name": self.name,
