@@ -36,7 +36,6 @@ export default defineConfig(
     }
   },
   {
-    files: ['src/**/*.ts', 'src/**/*.svelte'],
     ignores: ['src/lib/server/json.ts'],
     rules: {
       'no-restricted-properties': [
