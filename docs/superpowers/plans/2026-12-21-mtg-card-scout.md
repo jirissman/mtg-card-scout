@@ -685,7 +685,7 @@ git commit -m "feat: add scout pipeline runner and GitHub Actions workflow"
 ### Task 8: SvelteKit Scaffolding, Neon Client & Google OAuth Allowlist Auth
 
 **Files:**
-- Create: `web/` SvelteKit TypeScript project (`package.json`, `svelte.config.ts` w/ `@sveltejs/adapter-vercel`, `vite.config.ts`, `tsconfig.json`, `src/app.html`, `src/app.css`, `src/app.d.ts`)
+- Create: `web/` SvelteKit TypeScript app deployed with `@sveltejs/adapter-vercel` (use the framework's current scaffolding and config layout)
 - Create: `web/src/lib/server/db.ts`
 - Create: `web/src/lib/server/auth.ts`
 - Create: `web/src/hooks.server.ts`
@@ -704,7 +704,7 @@ git commit -m "feat: add scout pipeline runner and GitHub Actions workflow"
     - `isEmailAllowed(email: string | undefined, allowedEmail: string) -> boolean` (case-insensitive exact match, timing-safe comparison)
     - `buildGoogleAuthUrl(clientId: string, redirectUri: string, state: string) -> string`
   - `web/src/hooks.server.ts`: allows `/login` and `/auth/*` publicly; returns `401` for unauthenticated `/api/*` requests and redirects page requests to `/login`.
-  - `web/src/lib/server/db.ts`: server-only `getSql()` using `@neondatabase/serverless` (reading `$env/dynamic/private`).
+  - `web/src/lib/server/db.ts`: server-only `getSql()` using `@neondatabase/serverless`, reading `DATABASE_URL` from SvelteKit's private environment.
 
 - [ ] **Step 1: Scaffold `web/` with SvelteKit + `@sveltejs/adapter-vercel` + `@neondatabase/serverless` + `vitest` and write failing auth tests in `web/src/lib/server/auth.test.ts`**
 
