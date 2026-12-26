@@ -36,6 +36,8 @@ export default defineConfig(
     }
   },
   {
+    // Production code only; tests and dev scripts may parse JSON directly, e.g. for negative cases.
+    files: ['src/**/*.ts', 'src/**/*.svelte'],
     ignores: ['src/lib/server/json.ts'],
     rules: {
       'no-restricted-properties': [
