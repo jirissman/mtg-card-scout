@@ -34,7 +34,17 @@ A version of a card's gameplay characteristics across all its faces. Changes to 
 Whether a card can be considered for a particular deck based on its format, color identity, decklist, and deck-specific exclusions.
 
 **Evaluation**:
-A deck-specific assessment of a card's fit for a **Gameplay Revision**. It includes a score, fit category (Staple, Sleeper, or Skip), bear case, and any suggested role, replacement, or strategy pivot. One evaluation can inform both views.
+A deck-specific assessment of a card's fit for a **Gameplay Revision**. It includes a score, **Verdict**, **Bear Case**, and any suggested role, replacement, or strategy pivot. One evaluation can inform both views.
+
+**Verdict**:
+The Scout's judgement of a card for one deck: Staple, Sleeper, or Skip. A **Verdict** is a recommendation; **Triage** is the owner's decision.
+_Avoid_: bucket, fit category, category, tag
+
+**Bear Case**:
+The argument against including a card in a deck, given before the **Verdict**. It applies to cards that may be powerful but are not right for the deck, such as a poor fit for its curve, its **Roles**, or its **Flex Slots**.
+
+**Chaff Check**:
+A screen that weeds out draft chaff: cards that clearly fall short of a deck's power level. A **Chaff Check** asks whether a card is strong enough; a **Bear Case** asks whether a strong-enough card belongs.
 
 **Evaluation Labels**:
 Provisional means the card is unreleased; unverified means no reliable decklist was available; stale means the deck context has changed; Text updated means a previously triaged card has a new gameplay revision. A legality-only change does not count as Text updated.

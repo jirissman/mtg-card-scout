@@ -55,7 +55,7 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`, sign in, and check that the saved card, bucket,
+Open `http://localhost:5173`, sign in, and check that the saved card, verdict,
 score, and bear case remain after reloading. For deployment, use `web` as the
 Vercel project root.
 

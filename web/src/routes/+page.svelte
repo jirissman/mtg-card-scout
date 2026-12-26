@@ -23,13 +23,13 @@
           <h2>{evaluation.card_name}</h2>
           <p class="deck">{evaluation.deck_name}</p>
           <p class="badges">
-            <span>{evaluation.bucket}</span>
+            <span>{evaluation.verdict}</span>
             <span>Score: {evaluation.score}/10</span>
             {#if evaluation.unverified}
               <span class="unverified" title="No reliable decklist was available">Unverified</span>
             {/if}
           </p>
-          <p class="bear-case"><strong>Bear case:</strong> {evaluation.chaff_check}</p>
+          <p class="bear-case"><strong>Bear case:</strong> {evaluation.bear_case}</p>
         </li>
       {/each}
     </ul>

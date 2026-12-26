@@ -25,7 +25,7 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   await db.query(`
     INSERT INTO evaluations (
       deck_id, deck_name, card_id, card_name, gameplay_revision, rubric_hash, provider, model,
-      chaff_check, bucket, pivot, score, summary, unverified, confirmed_at
+      bear_case, verdict, pivot, score, summary, unverified, confirmed_at
     ) VALUES
       ('deck-a', 'Artifact Workshop', 'card-1', 'Old card name', 'old', 'rubric', 'test', 'fixture',
        'Old bear case', 'Skip', false, 3, 'Old summary', true, '2026-01-01T00:00:00Z'),
@@ -123,7 +123,7 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   }
   expect(html).not.toMatch(/Old card name|Old bear case/);
 
-  await db.query("UPDATE evaluations SET chaff_check = 'Reloaded bear case.' WHERE deck_id = 'deck-a' AND gameplay_revision = 'latest'");
+  await db.query("UPDATE evaluations SET bear_case = 'Reloaded bear case.' WHERE deck_id = 'deck-a' AND gameplay_revision = 'latest'");
   const reloaded = await request('/', { cookie });
   expect(reloaded.status).toBe(200);
   expect(await reloaded.text()).toMatch(/Reloaded bear case\./);

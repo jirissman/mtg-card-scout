@@ -15,7 +15,7 @@
 - **No hardcoded `2022` floor:** Backfill steps backward from newest unanalyzed cards; `BACKFILL_FLOOR` is optional and unset by default.
 - **No `tier` field on deck config:** `decks/manifest.json` uses `active: bool` only.
 - **No LLM eval `mode`:** Evaluations run once per `(deck_id, oracle_id, oracle_hash)`; `provisional` is computed in Python and visibility thresholds (`>= 5` or `Sleeper`/`pivot` `>= 4` for Draft Watchlist; `>= 7` for Upgrades view) live in Python/UI.
-- **Bear-case-first structured JSON:** LLM schema generates `chaff_check` before `bucket`, `pivot`, `score`, `role`, `replaces`, and `summary`.
+- **Bear-case-first structured JSON:** LLM schema generates `bear_case` before `verdict`, `pivot`, `score`, `role`, `replaces`, and `summary`.
 - **Flexible triage statuses:** Start with `new`, `watch`, `ordered`, `dismissed` as plain `TEXT` (not a Postgres `ENUM`) driven by a single UI config list so statuses remain easy to evolve.
 - **Provider-agnostic LLM layer:** Prompt, schema, retry logic, and DB persistence live outside the provider adapter (`LLM_PROVIDER`, default `gemini`, configurable `LLM_MODEL` / `GEMINI_MODEL`).
 - **Single-user Google OAuth:** All reads, writes, deck imports, and future trigger routes require a valid `HttpOnly`, `Secure` signed session cookie belonging to `ALLOWED_EMAIL`. `DATABASE_URL` and secrets never reach client bundles.
@@ -163,7 +163,7 @@ Key details:
 - `pyproject.toml`: Python `>=3.12`, dependencies `httpx>=0.27`, `psycopg[binary]>=3.2`, `pydantic>=2.8`, `google-genai>=1.0`; optional dev dep `pytest>=8.0`; `[tool.pytest.ini_options]` with `pythonpath = ["."]`.
 - `Card` derives `release_month` (`YYYY-MM`) from `released_at[:7]`.
 - `HardRejects`: `max_mv: float | None = None`, `bypass_on_keywords: list[str] = []`, `bypass_on_oracle_regex: list[str] = []`, `disallowed_land_regex: list[str] = []`.
-- `CardEval` fields **in order**: `chaff_check: str`, `bucket: Literal["Staple", "Sleeper", "Skip"]`, `pivot: bool`, `score: int` (`ge=1, le=10`), `role: str | None = None`, `replaces: str | None = None`, `summary: str`.
+- `CardEval` fields **in order**: `bear_case: str`, `verdict: Literal["Staple", "Sleeper", "Skip"]`, `pivot: bool`, `score: int` (`ge=1, le=10`), `role: str | None = None`, `replaces: str | None = None`, `summary: str`.
 - `DeckConfig` explicitly has **no `tier` field** (`id`, `name`, `active`, `format`, `commander`, `color_identity`, `bracket`, `snapshot_path`, `rubric_path`, `hard_rejects`).
 - `compute_oracle_hash` hashes canonical gameplay fields: `layout`, sorted `color_identity` and `keywords`, and ordered `faces` (`name`, `mana_cost`, `type_line`, `oracle_text`, `power`, `toughness`, `loyalty`, `defense`). Excludes `legalities`, provisional/release state, and printing metadata. `oracle_id` identifies the card separately.
 - `compute_snapshot_hash` represents the scouting context (commander and mainboard cards and roles), not unrelated sideboard or maybeboard changes.
@@ -533,7 +533,7 @@ def test_prompt_prefix_groups_roles_and_omits_eval_mode():
 
 def test_retry_recovers_from_transient_429_and_raises_on_quota_exhaustion():
     sleeps = []
-    ev = CardEval(chaff_check="Solid 0/5 body.", bucket="Sleeper", pivot=False, score=7, role="Blocker", replaces=None, summary="Fits defender synergy.")
+    ev = CardEval(bear_case="Solid 0/5 body.", verdict="Sleeper", pivot=False, score=7, role="Blocker", replaces=None, summary="Fits defender synergy.")
     p = FakeProvider([RuntimeError("429 Too Many Requests"), [ev]])
     res = evaluate_cards_with_retry(p, "prefix", [_card()], max_retries=3, sleep_fn=sleeps.append)
     assert res == [ev] and len(sleeps) == 1 and p.calls == 2
@@ -551,7 +551,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.evaluator'`.
 - [ ] **Step 3: Implement `scripts/evaluator.py`**
 
 Key details:
-- Keep `chaff_check` first in the JSON schema instructions and `CardEval` model so bear-case reasoning precedes `bucket` and `score`.
+- Keep `bear_case` first in the JSON schema instructions and `CardEval` model so bear-case reasoning precedes `verdict` and `score`.
 - Stable prompt prefix per deck (same byte-for-byte text for every card evaluated against that deck) so caching stays hot.
 - Exponential backoff on transient HTTP `429` / `503` / timeout errors; raise `QuotaExhaustedError` immediately (no retry loop) when a daily-quota signal appears so `scout.py` exits cleanly with saved progress.
 - Pass the run's remaining evaluation budget through the retry path: debit each submitted card/deck pair before every provider request, including retries, and never retry beyond the cap. A failed or invalid response is not a completed evaluation.
@@ -589,7 +589,7 @@ git commit -m "feat: add provider-agnostic evaluator interface and Gemini adapte
     - `deck_state` (whether a live list exists, current rubric and scouting snapshot hashes, and an import revision for preview/confirm consistency)
     - `deck_cards` (`deck_id`, `board`, `normalized_name`, `name`, `qty`, `roles JSONB`, `note`, `updated_at`, `PK(deck_id, board, normalized_name)`)
     - `pair_filter_outcomes` (one current outcome per deck/card pair, with decision and reason plus the gameplay, legality/release state, and deck inputs needed to decide whether it is still valid)
-    - `deck_evals` (`deck_id`, `oracle_id`, `oracle_hash`, `chaff_check`, `bucket`, `pivot BOOLEAN`, `score INT`, `role`, `replaces`, `summary`, `unverified BOOLEAN`, `rubric_hash`, `snapshot_hash`, `provider`, `model`, `evaluated_at`, `PK(deck_id, oracle_id, oracle_hash)`)
+    - `deck_evals` (`deck_id`, `oracle_id`, `oracle_hash`, `bear_case`, `verdict`, `pivot BOOLEAN`, `score INT`, `role`, `replaces`, `summary`, `unverified BOOLEAN`, `rubric_hash`, `snapshot_hash`, `provider`, `model`, `evaluated_at`, `PK(deck_id, oracle_id, oracle_hash)`)
     - `card_triage` (`deck_id`, `oracle_id`, `status TEXT` — NOT an enum!, `last_seen_oracle_hash`, `prior_status TEXT`, `needs_review BOOLEAN`, `updated_at`, `PK(deck_id, oracle_id)`)
     - durable scheduled deck-slice checkpoints per priority tier; `runs` with scan, submission and completed evaluation counts, errors, and stop reason
   - `class ScoutDB`:
@@ -761,8 +761,8 @@ git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Googl
 - Consumes: `web/src/lib/server/db.ts`, `db/schema.sql`.
 - Produces:
   - `STATUSES` in `statuses.ts`: `["new", "watch", "ordered", "dismissed"]` (single editable list + labels/colors; UI never hardcodes status enums).
-  - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `bucket`, `role`, `pivot`, `minScore`, `includeDismissed`.
-    - `view=fnm` joins selected draft-set membership, shows provisional spoilers when eligible, and defaults to `score >= 5` OR `((bucket = 'Sleeper' OR pivot = true) AND score >= 4)`. Browsing never triggers a run.
+  - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `verdict`, `role`, `pivot`, `minScore`, `includeDismissed`.
+    - `view=fnm` joins selected draft-set membership, shows provisional spoilers when eligible, and defaults to `score >= 5` OR `((verdict = 'Sleeper' OR pivot = true) AND score >= 4)`. Browsing never triggers a run.
     - `view=upgrades` uses first-printing set/month for filtering, requires released and currently legal cards, and defaults to `score >= 7`.
     - Both views use current gameplay revisions. Hide currently ineligible pairs (including cards newly present in the live mainboard/command zone), and mark still-eligible scores with older context as stale. Hide `dismissed` by default; `needs_review=true` overrides default score and dismissal filtering in the main view, not eligibility, release requirements, or selected set/deck.
   - `POST /api/triage` JSON body: `{ deck_id, oracle_id, status, oracle_hash }` — conditionally upserts against the current gameplay revision, clears `needs_review`, and records `last_seen_oracle_hash`. Return `409` for a stale revision without changing review state.
@@ -784,8 +784,8 @@ Expected: FAIL.
 - [ ] **Step 3: Implement `statuses.ts`, `queries.ts`, API routes, components, and the three mobile-first views**
 
 Key details:
-- Mobile-first layout: sticky bottom or compact top `NavBar` (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `bucket`/`score`/`role`/`provisional`/`Text updated` badges, `chaff_check` bear case readable at a glance, one-tap status buttons.
-- `CardDetailDrawer` shows all card faces (full Oracle text), `chaff_check`, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
+- Mobile-first layout: sticky bottom or compact top `NavBar` (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `verdict`/`score`/`role`/`provisional`/`Text updated` badges, `bear_case` bear case readable at a glance, one-tap status buttons.
+- `CardDetailDrawer` shows all card faces (full Oracle text), `bear_case`, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
 - Do **not** include any V2 trigger button yet (leave clean comment/route placeholder note only if needed).
 
 - [ ] **Step 4: Run vitest, type check, and production build**

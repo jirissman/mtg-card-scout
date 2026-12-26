@@ -71,8 +71,8 @@ class Card(CardFace):
 class CardEval(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    chaff_check: str = Field(min_length=1)
-    bucket: Literal["Staple", "Sleeper", "Skip"]
+    bear_case: str = Field(min_length=1)
+    verdict: Literal["Staple", "Sleeper", "Skip"]
     pivot: bool
     score: int = Field(ge=1, le=10)
     role: str | None

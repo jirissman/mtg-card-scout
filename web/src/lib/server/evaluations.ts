@@ -7,8 +7,8 @@ type Evaluation = {
   card_id: string;
   card_name: string;
   score: number;
-  bucket: 'Staple' | 'Sleeper' | 'Skip';
-  chaff_check: string;
+  verdict: 'Staple' | 'Sleeper' | 'Skip';
+  bear_case: string;
   unverified: boolean;
 };
 
@@ -30,10 +30,10 @@ export async function readDraftWatchlist(): Promise<Evaluation[]> {
   }
 
   const { rows } = await pool.query<Evaluation>(`
-    SELECT deck_id, deck_name, card_id, card_name, score, bucket, chaff_check, unverified
+    SELECT deck_id, deck_name, card_id, card_name, score, verdict, bear_case, unverified
     FROM (
       SELECT DISTINCT ON (deck_id, card_id)
-        deck_id, deck_name, card_id, card_name, score, bucket, chaff_check, unverified, confirmed_at, created_at
+        deck_id, deck_name, card_id, card_name, score, verdict, bear_case, unverified, confirmed_at, created_at
       FROM evaluations
       ORDER BY deck_id, card_id, confirmed_at DESC, created_at DESC, gameplay_revision DESC
     ) AS latest

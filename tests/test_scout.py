@@ -49,8 +49,8 @@ class ControlledProvider:
     def evaluate(self, prompt: str) -> str:
         self.prompts.append(prompt)
         return json.dumps({
-            "chaff_check": "Does little when drawn late.",
-            "bucket": "Sleeper",
+            "bear_case": "Does little when drawn late.",
+            "verdict": "Sleeper",
             "pivot": False,
             "score": self.score,
             "role": "Protection",
@@ -90,7 +90,7 @@ def test_scout_saves_and_reuses_evaluation_across_printings(database: psycopg.Co
         "Favor cheap defenders.", "Existing Wall", "Card Draw", "Defender",
     ))
     assert database.execute("""
-        SELECT deck_id, card_name, bucket, score, chaff_check, unverified,
+        SELECT deck_id, card_name, verdict, score, bear_case, unverified,
                provider, model, rubric_hash IS NOT NULL, snapshot_hash IS NOT NULL
         FROM evaluations
     """).fetchall() == [
@@ -143,7 +143,7 @@ def test_scout_accepts_structured_output_from_the_gemini_adapter(database: psyco
         config = json.loads(request.content)["generationConfig"]
         assert config["responseMimeType"] == "application/json"
         schema = config["responseJsonSchema"]
-        assert schema["propertyOrdering"][0] == "chaff_check"
+        assert schema["propertyOrdering"][0] == "bear_case"
         assert schema["properties"]["score"]["maximum"] == 10
         return httpx.Response(200, json={"candidates": [{"content": {
             "role": "model", "parts": [{"text": ControlledProvider().evaluate("")}],

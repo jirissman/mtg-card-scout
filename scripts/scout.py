@@ -63,7 +63,7 @@ def run_scout(
         }, ensure_ascii=False)
         prompt = (
             "Evaluate the candidate's fit for this Commander deck. Start with the bear case "
-            "(chaff_check): describe why the card might not make the cut. Then choose Staple, "
+            "(bear_case): describe why the card might not make the cut. Then give a verdict: Staple, "
             "Sleeper, or Skip, flag a pivot, give a score from 1 to 10 and a concise summary. "
             "Suggest a role and a replacement if justified; use null when unknown. "
             "Do not assume cards are owned when the decklist is missing. "
@@ -76,14 +76,14 @@ def run_scout(
             INSERT INTO evaluations (
                 deck_id, card_id, gameplay_revision, deck_name, card_name,
                 rubric_hash, snapshot_hash, provider, model,
-                chaff_check, bucket, pivot, score, role, replaces, summary, unverified
+                bear_case, verdict, pivot, score, role, replaces, summary, unverified
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 *key, deck.name, card.name,
                 fingerprint([deck.rubric, sorted(deck.color_identity)]),
                 fingerprint(snapshot) if snapshot else None,
-                provider.name, provider.model, evaluation.chaff_check, evaluation.bucket,
+                provider.name, provider.model, evaluation.bear_case, evaluation.verdict,
                 evaluation.pivot, evaluation.score, evaluation.role, evaluation.replaces,
                 evaluation.summary, not snapshot,
             ),
