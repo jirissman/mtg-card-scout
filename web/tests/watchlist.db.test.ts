@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { LoginTicket, OAuth2Client, type GetTokenOptions, type TokenPayload } from 'google-auth-library';
 import pg from 'pg';
 import { expect, onTestFinished, test, vi, type MockInstance } from 'vitest';
-import { startApp } from './http';
+import { startApp } from './http.ts';
 
 test('a verified owner sees the latest persisted Evaluation per deck and card after reload', async () => {
   const testDatabaseUrl = process.env.TEST_DATABASE_URL;

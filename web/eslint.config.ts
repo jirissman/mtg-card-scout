@@ -20,6 +20,22 @@ export default defineConfig(
     }
   },
   {
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              // SvelteKit's generated `./$types` modules are the one extensionless exception.
+              regex: String.raw`^(\.{1,2}/|#lib/|\$lib/)(?!.*\$types$)(?!.*\.\w+$)`,
+              message: 'Write the file extension in local imports, e.g. ./http.ts.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     files: ['**/*.svelte', '**/*.svelte.ts'],
     languageOptions: {
       parserOptions: { parser: ts.parser }
