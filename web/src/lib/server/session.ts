@@ -1,9 +1,7 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
-import { parseJson } from './json.ts';
 
-// z.int() accepts only safe integers.
-const SessionClaims = z.object({ email: z.string(), expires: z.int() });
+const SessionClaims = z.object({ email: z.string() });
 
 export const SESSION_COOKIE = '__Host-scout-session';
 export const SESSION_SECONDS = 8 * 60 * 60;
@@ -14,45 +12,34 @@ export const cookieOptions = {
   sameSite: 'lax'
 } as const;
 
-export function isAllowedEmail(email: string, allowedEmail: string | undefined): boolean {
-  const allowed = allowedEmail?.trim().toLowerCase();
-  return Boolean(allowed && email.toLowerCase() === allowed);
+/** Who may sign in and the key that signs their session. */
+export interface OwnerAuth {
+  allowedEmail: string;
+  key: Uint8Array;
 }
 
-export function sessionSecret(secret: string | undefined): string | undefined {
-  return secret && Buffer.byteLength(secret) >= 32 ? secret : undefined;
+export function createOwnerAuth(allowedEmail: string, secret: string): OwnerAuth {
+  return { allowedEmail: allowedEmail.toLowerCase(), key: new TextEncoder().encode(secret) };
 }
 
-function sign(payload: string, secret: string): string {
-  return createHmac('sha256', secret).update(payload).digest('base64url');
+export function isAllowedEmail(email: string, auth: OwnerAuth): boolean {
+  return email.toLowerCase() === auth.allowedEmail;
 }
 
-export function issueOwnerSession(email: string, secret: string): string {
-  const expires = Math.floor(Date.now() / 1000) + SESSION_SECONDS;
-  const payload = Buffer.from(JSON.stringify({ email, expires })).toString('base64url');
-  return `${payload}.${sign(payload, secret)}`;
+export function issueOwnerSession(email: string, auth: OwnerAuth): Promise<string> {
+  return new SignJWT({ email })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setExpirationTime(Math.floor(Date.now() / 1000) + SESSION_SECONDS)
+    .sign(auth.key);
 }
 
-export function isOwnerSession(
-  token: string | undefined,
-  configuredSecret: string | undefined,
-  allowedEmail: string | undefined
-): boolean {
-  const secret = sessionSecret(configuredSecret);
-  if (!token || !secret) return false;
-  const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [payload, signature] = parts;
-  if (!payload || !signature) return false;
-
-  const supplied = Buffer.from(signature);
-  const expected = Buffer.from(sign(payload, secret));
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
-
-  const claims = parseJson(SessionClaims, Buffer.from(payload, 'base64url').toString());
-  return (
-    claims !== undefined &&
-    claims.expires > Math.floor(Date.now() / 1000) &&
-    isAllowedEmail(claims.email, allowedEmail)
-  );
+export async function isOwnerSession(token: string | undefined, auth: OwnerAuth | undefined): Promise<boolean> {
+  if (!token || !auth) return false;
+  try {
+    const { payload } = await jwtVerify(token, auth.key, { algorithms: ['HS256'], requiredClaims: ['exp'] });
+    const claims = SessionClaims.safeParse(payload);
+    return claims.success && isAllowedEmail(claims.data.email, auth);
+  } catch {
+    return false;
+  }
 }

@@ -1,7 +1,6 @@
 import { redirect } from '@sveltejs/kit';
 import { CodeChallengeMethod } from 'google-auth-library';
-import { FLOW_COOKIE, FLOW_SECONDS, googleClient, randomToken } from '#lib/server/google.ts';
-import { cookieOptions } from '#lib/server/session.ts';
+import { googleClient, randomToken, writeFlow } from '#lib/server/google.ts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ cookies, url }) => {
@@ -9,10 +8,7 @@ export const GET: RequestHandler = async ({ cookies, url }) => {
   const { codeVerifier, codeChallenge } = await client.generateCodeVerifierAsync();
   const state = randomToken();
   const nonce = randomToken();
-  cookies.set(FLOW_COOKIE, JSON.stringify({ state, nonce, codeVerifier }), {
-    ...cookieOptions,
-    maxAge: FLOW_SECONDS
-  });
+  writeFlow(cookies, { state, nonce, codeVerifier });
 
   const authorizationUrl = client.generateAuthUrl({
     scope: ['openid', 'email'],

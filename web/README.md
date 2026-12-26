@@ -16,7 +16,7 @@ set the values below, and run `npm run dev`. For Google sign-in use
 | `GOOGLE_CLIENT_ID` | Google OAuth **Web application** client ID. |
 | `GOOGLE_CLIENT_SECRET` | Secret for that client. |
 | `ALLOWED_EMAIL` | The single verified Google account email allowed in. Use a Gmail or managed Google Workspace address so Google is authoritative for the address. |
-| `SESSION_SECRET` | Random secret of at least 32 bytes, e.g. generated with `openssl rand -hex 32`. Changing it invalidates existing sessions. |
+| `SESSION_SECRET` | Random secret of at least 32 characters, e.g. generated with `openssl rand -hex 32`. The app refuses to start with a shorter one. Changing it invalidates existing sessions. |
 
 In the Google OAuth Web client, register `http://localhost:5173/auth/callback`
 and the exact production `https://<app-host>/auth/callback` as authorized

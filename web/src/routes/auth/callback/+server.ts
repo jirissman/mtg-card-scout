@@ -1,27 +1,24 @@
 import { error, redirect } from '@sveltejs/kit';
-import { ALLOWED_EMAIL } from '$app/env/private';
 import type { TokenPayload } from 'google-auth-library';
-import { FLOW_COOKIE, googleClient, readFlow } from '#lib/server/google.ts';
+import { googleClient, takeFlow } from '#lib/server/google.ts';
 import {
   cookieOptions, isAllowedEmail, issueOwnerSession, SESSION_COOKIE, SESSION_SECONDS
 } from '#lib/server/session.ts';
 import type { RequestHandler } from './$types';
 
+// One message for every failure, so responses do not reveal which check failed.
+function deny(): never {
+  error(403, 'Sign-in could not be completed.');
+}
+
 export const GET: RequestHandler = async ({ cookies, url }) => {
-  const flowCookie = cookies.get(FLOW_COOKIE);
-  cookies.delete(FLOW_COOKIE, cookieOptions);
+  const flow = takeFlow(cookies);
   const code = url.searchParams.get('code');
-  const returnedState = url.searchParams.get('state');
-  if (!flowCookie || !code || !returnedState || url.searchParams.has('error')) {
-    error(403, 'Sign-in could not be completed.');
+  if (!flow || !code || url.searchParams.has('error') || url.searchParams.get('state') !== flow.state) {
+    deny();
   }
 
-  const flow = readFlow(flowCookie);
-  if (flow?.state !== returnedState) {
-    error(403, 'Sign-in could not be completed.');
-  }
-
-  const { client, clientId, secret } = googleClient(url);
+  const { client, clientId, auth } = googleClient(url);
   let claims: TokenPayload | undefined;
   try {
     const { tokens } = await client.getToken({ code, codeVerifier: flow.codeVerifier });
@@ -31,15 +28,15 @@ export const GET: RequestHandler = async ({ cookies, url }) => {
     }
   } catch {
     // Do not emit Google errors containing codes, token data, or client configuration.
-    error(403, 'Sign-in could not be completed.');
+    deny();
   }
 
   if (typeof claims?.email !== 'string' || claims.email_verified !== true || claims.nonce !== flow.nonce ||
-      !isAllowedEmail(claims.email, ALLOWED_EMAIL)) {
-    error(403, 'Sign-in could not be completed.');
+      !isAllowedEmail(claims.email, auth)) {
+    deny();
   }
 
-  cookies.set(SESSION_COOKIE, issueOwnerSession(claims.email, secret), {
+  cookies.set(SESSION_COOKIE, await issueOwnerSession(claims.email, auth), {
     ...cookieOptions,
     maxAge: SESSION_SECONDS
   });
