@@ -14,4 +14,4 @@ For domain terminology or design decisions, read [Domain docs](docs/agents/domai
 
 ### Verifying changes
 
-Before committing or handing off, run every check in [Verify](README.md#verify-without-live-google-or-gemini-credentials). Point `TEST_DATABASE_URL` at a disposable UTF-8 Postgres first: without it the Python database tests skip and still report green.
+Before committing or handing off, run every check in [Verify](README.md#verify-without-live-google-or-gemini-credentials), including the database suites against `npm --prefix web run db:test-server`.

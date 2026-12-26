@@ -23,7 +23,10 @@ from scripts.scout import run_scout
 def database() -> Iterator[psycopg.Connection]:
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
-        pytest.skip("Set TEST_DATABASE_URL to run Scout against Postgres")
+        message = "Set TEST_DATABASE_URL to run Scout against Postgres (npm --prefix web run db:test-server)"
+        if os.getenv("REQUIRE_DB"):
+            pytest.fail(message)
+        pytest.skip(message)
     schema = sql.Identifier(f"scout_test_{uuid4().hex}")
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))

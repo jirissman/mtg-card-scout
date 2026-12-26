@@ -7,7 +7,7 @@ import { startApp } from './http.ts';
 
 test('a verified owner sees the latest persisted Evaluation per deck and card after reload', async () => {
   const testDatabaseUrl = process.env.TEST_DATABASE_URL;
-  if (!testDatabaseUrl) throw new Error('set TEST_DATABASE_URL to a disposable Postgres database');
+  if (!testDatabaseUrl) throw new Error('set TEST_DATABASE_URL to a disposable Postgres database (npm run db:test-server)');
   const schema = `watchlist_test_${randomUUID().replaceAll('-', '')}`;
   const dbUrl = new URL(testDatabaseUrl);
   const db = new pg.Client({ connectionString: dbUrl.href });

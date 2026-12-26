@@ -61,13 +61,21 @@ Vercel project root.
 
 ## Verify without live Google or Gemini credentials
 
-Set `TEST_DATABASE_URL` to a disposable UTF-8 Postgres database with permission
-to create schemas. The integration tests use isolated schemas.
+The database suites need a disposable UTF-8 Postgres; start a real one in a
+separate terminal (it installs on first run and is deleted on Ctrl-C), then
+export the `TEST_DATABASE_URL` it prints:
+
+```sh
+npm --prefix web run db:test-server
+```
+
+`REQUIRE_DB=1` makes the Python database tests fail instead of skipping when
+`TEST_DATABASE_URL` is missing.
 
 ```sh
 ruff check .
 mypy
-python -m pytest
+REQUIRE_DB=1 python -m pytest
 npm --prefix web run lint
 npm --prefix web test
 npm --prefix web run test:db
