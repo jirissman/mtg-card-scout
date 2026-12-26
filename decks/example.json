@@ -1,0 +1,17 @@
+{
+  "id": "example-defenders",
+  "name": "Example Defenders",
+  "color_identity": ["G", "W", "U"],
+  "rubric": "Favor inexpensive defenders and protection for a wide board. Prefer cards with value even when the commander is unavailable.",
+  "seed": [
+    {
+      "name": "Arcades, the Strategist",
+      "board": "commander",
+      "roles": ["Card Draw", "Defender Payoff"]
+    },
+    {
+      "name": "Wall of Omens",
+      "roles": ["Defender", "Card Draw"]
+    }
+  ]
+}
