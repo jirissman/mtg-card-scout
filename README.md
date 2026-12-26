@@ -35,7 +35,7 @@ from a deck marks its new Evaluation **Unverified**.
 
 ## Open the Draft Watchlist
 
-Use Node.js 22 or 24. Configure a Google OAuth **Web application** with the
+Use Node.js 26 (pinned in `.node-version`). Configure a Google OAuth **Web application** with the
 callback `http://localhost:5173/auth/callback` for development and
 `https://<your-domain>/auth/callback` for deployment.
 

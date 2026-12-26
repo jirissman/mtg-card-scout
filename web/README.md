@@ -6,7 +6,7 @@ only reads them.
 
 ## Run locally
 
-Use Node.js 22 or 24. In `web/`, run `npm ci`, copy `.env.example` to `.env`,
+Use Node.js 26 (see `.node-version` at the repository root). In `web/`, run `npm ci`, copy `.env.example` to `.env`,
 set the values below, and run `npm run dev`. For Google sign-in use
 `http://localhost:5173` (use the exact host and port you registered).
 
@@ -27,7 +27,7 @@ No JavaScript origin is needed for the server-side flow.
 
 Use `web/` as the Vercel root directory and the SvelteKit framework preset.
 Set the five server variables above in the appropriate deployment environment
-and deploy with the Node.js adapter. A preview needs its own registered
+and deploy with the Node.js 26 runtime. A preview needs its own registered
 callback URI if you want Google sign-in there.
 
 ## Checks

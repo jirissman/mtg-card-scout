@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": "22.x || 24.x" },
+  "engines": {
+    "node": "26.x"
+  },
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --test tests/access.test.js",
-    "test:db": "node --test tests/watchlist.db.test.js"
+    "test": "vitest run --project unit",
+    "test:db": "vitest run --project db"
   },
   "dependencies": {
     "google-auth-library": "^11.4.1",
@@ -19,11 +21,12 @@
     "@sveltejs/adapter-vercel": "^6.3.5",
     "@sveltejs/kit": "^2.70.4",
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.15.0",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^5.9.3",
-    "vite": "^7.3.8"
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2"
   }
 }
