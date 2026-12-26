@@ -3,7 +3,6 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import svelte from 'eslint-plugin-svelte';
 import globals from 'globals';
 import ts from 'typescript-eslint';
-import svelteConfig from './svelte.config.ts';
 
 export default defineConfig(
   globalIgnores(['.svelte-kit/', '.vercel/', 'build/']),
@@ -14,7 +13,7 @@ export default defineConfig(
     languageOptions: {
       globals: { ...globals.node },
       parserOptions: {
-        projectService: { allowDefaultProject: ['eslint.config.ts', 'svelte.config.ts', 'vitest.config.ts'] },
+        projectService: true,
         tsconfigRootDir: import.meta.dirname,
         extraFileExtensions: ['.svelte']
       }
@@ -23,7 +22,7 @@ export default defineConfig(
   {
     files: ['**/*.svelte', '**/*.svelte.ts'],
     languageOptions: {
-      parserOptions: { parser: ts.parser, svelteConfig }
+      parserOptions: { parser: ts.parser }
     }
   }
 );

@@ -1,4 +1,4 @@
-import { readDraftWatchlist } from '$lib/server/evaluations';
+import { readDraftWatchlist } from '#lib/server/evaluations.ts';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async () => ({

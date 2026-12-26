@@ -1,4 +1,4 @@
-import { env } from '$env/dynamic/private';
+import { DATABASE_URL } from '$app/env/private';
 import pg from 'pg';
 
 type Evaluation = {
@@ -16,9 +16,9 @@ let pool: pg.Pool | undefined;
 
 export async function readDraftWatchlist(): Promise<Evaluation[]> {
   if (!pool) {
-    if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not configured');
+    if (!DATABASE_URL) throw new Error('DATABASE_URL is not configured');
     pool = new pg.Pool({
-      connectionString: env.DATABASE_URL,
+      connectionString: DATABASE_URL,
       max: 2,
       connectionTimeoutMillis: 5000,
       enableChannelBinding: true,

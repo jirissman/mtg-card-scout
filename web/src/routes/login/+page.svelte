@@ -10,7 +10,7 @@
   <p>MTG Card Scout</p>
   <h1>Draft Watchlist</h1>
   <p>Sign in with the owner’s Google account to open the watchlist.</p>
-  <a href={resolve('/auth/google')}>Sign in with Google</a>
+  <a href={resolve('auth/google')}>Sign in with Google</a>
 </main>
 
 <style>

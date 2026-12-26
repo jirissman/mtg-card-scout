@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { error } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
+import { ALLOWED_EMAIL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET } from '$app/env/private';
 import { OAuth2Client } from 'google-auth-library';
-import { sessionSecret } from './session';
+import { sessionSecret } from './session.ts';
 
 export const FLOW_COOKIE = '__Host-scout-oauth';
 export const FLOW_SECONDS = 10 * 60;
@@ -29,8 +29,9 @@ export function randomToken(): string {
 }
 
 export function googleClient(url: URL) {
-  const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret, ALLOWED_EMAIL } = env;
-  const secret = sessionSecret(env.SESSION_SECRET);
+  const clientId = GOOGLE_CLIENT_ID;
+  const clientSecret = GOOGLE_CLIENT_SECRET;
+  const secret = sessionSecret(SESSION_SECRET);
   if (!clientId || !clientSecret || !ALLOWED_EMAIL?.trim() || !secret) {
     error(503, 'Google sign-in is not configured.');
   }
