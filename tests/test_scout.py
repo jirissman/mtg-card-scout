@@ -15,7 +15,8 @@ from google.genai import types
 from psycopg import sql
 from pydantic import ValidationError
 
-from scripts.evaluator import GeminiAdapter
+from scripts.evaluator import EvaluationProvider, GeminiAdapter
+from scripts.models import Card, DeckConfig
 from scripts.scout import run_scout
 
 
@@ -36,6 +37,12 @@ def database() -> Iterator[psycopg.Connection]:
             yield conn
         finally:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+
+def scout(
+    conn: psycopg.Connection, deck: dict[str, Any], card: dict[str, Any], provider: EvaluationProvider,
+) -> str:
+    return run_scout(conn, DeckConfig.model_validate(deck), Card.model_validate(card), provider)
 
 
 class ControlledProvider:
@@ -83,8 +90,8 @@ CARD: dict[str, Any] = {
 
 def test_scout_saves_and_reuses_evaluation_across_printings(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
-    assert run_scout(database, DECK, CARD, provider) == "saved"
-    assert run_scout(database, DECK, {**CARD, "set": "new"}, provider) == "reused"
+    assert scout(database, DECK, CARD, provider) == "saved"
+    assert scout(database, DECK, {**CARD, "set": "new"}, provider) == "reused"
     assert len(provider.prompts) == 1
     assert all(text in provider.prompts[0] for text in (
         "Favor cheap defenders.", "Existing Wall", "Card Draw", "Defender",
@@ -102,8 +109,8 @@ def test_scout_saves_and_reuses_evaluation_across_printings(database: psycopg.Co
 def test_scout_marks_missing_decklist_unverified_and_validates_before_saving(database: psycopg.Connection) -> None:
     deck = {key: value for key, value in DECK.items() if key != "seed"}
     with pytest.raises(ValidationError, match="score"):
-        run_scout(database, deck, CARD, ControlledProvider(score=11))
-    assert run_scout(database, deck, CARD, ControlledProvider()) == "saved"
+        scout(database, deck, CARD, ControlledProvider(score=11))
+    assert scout(database, deck, CARD, ControlledProvider()) == "saved"
     assert database.execute("SELECT unverified, snapshot_hash FROM evaluations").fetchall() == [
         (True, None),
     ]
@@ -124,17 +131,17 @@ def test_scout_saves_a_distinct_evaluation_for_a_changed_back_face(database: psy
         **card,
         "card_faces": [card["card_faces"][0], {"name": "Test Ruins", "oracle_text": "Draw two cards."}],
     }
-    assert run_scout(database, DECK, card, provider) == "saved"
-    assert run_scout(database, DECK, revised, provider) == "saved"
+    assert scout(database, DECK, card, provider) == "saved"
+    assert scout(database, DECK, revised, provider) == "saved"
     assert "Draw two cards." in provider.prompts[-1]
     assert database.execute("SELECT count(DISTINCT gameplay_revision) FROM evaluations").fetchone() == (2,)
 
 
 def test_scout_does_not_submit_an_ineligible_card_even_with_a_saved_score(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
-    assert run_scout(database, DECK, CARD, provider) == "saved"
+    assert scout(database, DECK, CARD, provider) == "saved"
     with pytest.raises(ValueError, match="legal in Commander"):
-        run_scout(database, DECK, {**CARD, "legalities": {"commander": "banned"}}, provider)
+        scout(database, DECK, {**CARD, "legalities": {"commander": "banned"}}, provider)
     assert len(provider.prompts) == 1
 
 
@@ -151,16 +158,16 @@ def test_scout_accepts_structured_output_from_the_gemini_adapter(database: psyco
 
     options = types.HttpOptions(client_args={"transport": httpx.MockTransport(respond)})
     with genai.Client(api_key="test-only", vertexai=False, http_options=options) as client:
-        assert run_scout(database, DECK, CARD, GeminiAdapter(client, "test-model")) == "saved"
+        assert scout(database, DECK, CARD, GeminiAdapter(client, "test-model")) == "saved"
     assert database.execute("SELECT provider, score FROM evaluations").fetchall() == [("gemini", 8)]
 
 
 def test_scout_confirms_a_reused_revision_as_current_after_a_text_revert(database: psycopg.Connection) -> None:
     provider = ControlledProvider()
     revised = {**CARD, "oracle_text": "Defender, vigilance"}
-    assert run_scout(database, DECK, CARD, provider) == "saved"
-    assert run_scout(database, DECK, revised, provider) == "saved"
-    assert run_scout(database, DECK, CARD, provider) == "reused"
+    assert scout(database, DECK, CARD, provider) == "saved"
+    assert scout(database, DECK, revised, provider) == "saved"
+    assert scout(database, DECK, CARD, provider) == "reused"
     assert len(provider.prompts) == 2
     current = database.execute("""
         SELECT gameplay_revision FROM evaluations
@@ -190,7 +197,7 @@ def test_overlapping_runs_submit_one_provider_call(database: psycopg.Connection)
 
     def run() -> None:
         with psycopg.connect(os.environ["TEST_DATABASE_URL"], options=f"-c search_path={search_path}") as conn:
-            results.append(run_scout(conn, DECK, CARD, provider))
+            results.append(scout(conn, DECK, CARD, provider))
 
     threads = [threading.Thread(target=run) for _ in range(2)]
     threads[0].start()

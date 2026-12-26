@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import psycopg
 from google import genai
@@ -21,12 +21,10 @@ def fingerprint(value: object) -> str:
 
 def run_scout(
     conn: psycopg.Connection,
-    deck_input: dict[str, Any],
-    card_input: dict[str, Any],
+    deck: DeckConfig,
+    card: Card,
     provider: EvaluationProvider,
 ) -> Literal["saved", "reused"]:
-    deck = DeckConfig.model_validate(deck_input)
-    card = Card.model_validate(card_input)
     seed = [entry for entry in deck.seed or [] if entry.board in {"commander", "mainboard"}]
     if "paper" not in card.games or card.legalities.get("commander") != "legal":
         raise ValueError("Candidate must be a paper card legal in Commander")
@@ -112,8 +110,8 @@ def main() -> None:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         parser.error("GEMINI_API_KEY is required (create one in Google AI Studio)")
-    deck = json.loads(args.deck.read_text(encoding="utf-8"))
-    card = json.loads(args.card.read_text(encoding="utf-8"))
+    deck = DeckConfig.model_validate_json(args.deck.read_text(encoding="utf-8"))
+    card = Card.model_validate_json(args.card.read_text(encoding="utf-8"))
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     with genai.Client(api_key=api_key, vertexai=False) as client, psycopg.connect(url) as conn:
         result = run_scout(conn, deck, card, GeminiAdapter(client, model))
