@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { parseJsonObject } from './json.ts';
 
 export const SESSION_COOKIE = '__Host-scout-session';
 export const SESSION_SECONDS = 8 * 60 * 60;
@@ -44,18 +45,14 @@ export function isOwnerSession(
   const expected = Buffer.from(sign(payload, secret));
   if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return false;
 
-  try {
-    const claims: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (typeof claims !== 'object' || claims === null) return false;
-    const { email, expires } = claims as Record<string, unknown>;
-    return (
-      typeof email === 'string' &&
-      typeof expires === 'number' &&
-      Number.isSafeInteger(expires) &&
-      expires > Math.floor(Date.now() / 1000) &&
-      isAllowedEmail(email, allowedEmail)
-    );
-  } catch {
-    return false;
-  }
+  const claims = parseJsonObject(Buffer.from(payload, 'base64url').toString());
+  if (!claims) return false;
+  const { email, expires } = claims;
+  return (
+    typeof email === 'string' &&
+    typeof expires === 'number' &&
+    Number.isSafeInteger(expires) &&
+    expires > Math.floor(Date.now() / 1000) &&
+    isAllowedEmail(email, allowedEmail)
+  );
 }

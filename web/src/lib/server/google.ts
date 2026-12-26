@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { error } from '@sveltejs/kit';
 import { ALLOWED_EMAIL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET } from '$app/env/private';
 import { OAuth2Client } from 'google-auth-library';
+import { parseJsonObject } from './json.ts';
 import { sessionSecret } from './session.ts';
 
 export const FLOW_COOKIE = '__Host-scout-oauth';
@@ -10,14 +11,9 @@ export const FLOW_SECONDS = 10 * 60;
 export type OAuthFlow = { state: string; nonce: string; codeVerifier: string };
 
 export function readFlow(cookie: string): OAuthFlow | undefined {
-  let flow: unknown;
-  try {
-    flow = JSON.parse(cookie);
-  } catch {
-    return undefined;
-  }
-  if (typeof flow !== 'object' || flow === null) return undefined;
-  const { state, nonce, codeVerifier } = flow as Record<string, unknown>;
+  const flow = parseJsonObject(cookie);
+  if (!flow) return undefined;
+  const { state, nonce, codeVerifier } = flow;
   if (typeof state !== 'string' || typeof nonce !== 'string' || typeof codeVerifier !== 'string') {
     return undefined;
   }
