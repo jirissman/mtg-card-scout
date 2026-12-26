@@ -47,7 +47,7 @@
 - `scripts/import_deck.py` — CLI wrapper around `moxfield.py` + `db.py` to preview and apply live deck updates.
 - `scripts/filters.py` — Deterministic per-deck pre-filter (format legality w/ unreleased spoiler allowance, color identity, decklist diff, opt-in `hard_rejects`).
 - `scripts/evaluator.py` — Provider-agnostic `evaluate_cards` interface, bear-case-first prompt builder, retry/backoff handler, and `GeminiAdapter` (`google-genai`).
-- `scripts/schema.sql` — Neon Postgres DDL for cards, draft-set membership, live decklists, evaluations, filter outcomes, triage, and run progress.
+- `db/schema.sql` — Neon Postgres DDL for cards, draft-set membership, live decklists, evaluations, filter outcomes, triage, and run progress.
 - `scripts/db.py` — Neon Postgres connection, migration runner, upserts, `provisional` reconciliation, text-update resurfacing, and fixed-size queue queries.
 - `scripts/scout.py` — CLI entry point tying together Scryfall ingest → queue → pre-filter → evaluator → immediate checkpoint upsert → optional Markdown summary.
 - `.github/workflows/scout.yml` — Scheduled cron + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `max_evals`).
@@ -575,7 +575,7 @@ git commit -m "feat: add provider-agnostic evaluator interface and Gemini adapte
 ### Task 6: Neon Postgres Schema, Checkpointing, Triage & Queue Queries
 
 **Files:**
-- Create: `scripts/schema.sql`
+- Create: `db/schema.sql`
 - Create: `scripts/db.py`
 - Modify: `scripts/import_deck.py` (wire live apply to the transactional replacement)
 - Test: `tests/test_db.py`
@@ -583,7 +583,7 @@ git commit -m "feat: add provider-agnostic evaluator interface and Gemini adapte
 **Interfaces:**
 - Consumes: `scripts.models.Card`, `scripts.models.DeckCard`, `scripts.models.EvalRecord`, `scripts.models.RunStats`.
 - Produces:
-  - `scripts/schema.sql` tables:
+  - `db/schema.sql` tables:
     - `cards` (one row per `oracle_id`, with current gameplay/hash and legalities, plus original paper first-printing release metadata for Backfill)
     - `draft_set_cards` (membership keyed by set code and `oracle_id`; preserve draft-set printing metadata separately)
     - `deck_state` (whether a live list exists, current rubric and scouting snapshot hashes, and an import revision for preview/confirm consistency)
@@ -615,7 +615,7 @@ Tests cover:
 Run: `pytest tests/test_db.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.db'`.
 
-- [ ] **Step 3: Create `scripts/schema.sql` and `scripts/db.py`**
+- [ ] **Step 3: Create `db/schema.sql` and `scripts/db.py`**
 
 Index the actual membership, revision, progress, and queue lookups. Keep queue and review policies unit-testable, but verify the SQL applies them on persisted data. Add a database-backed run lock shared by CLI and Actions; a second runner reports that another run is active instead of submitting duplicate work.
 
@@ -627,7 +627,7 @@ Expected: PASS (live test skipped cleanly if `TEST_DATABASE_URL` unset).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add scripts/schema.sql scripts/db.py scripts/import_deck.py tests/test_db.py
+git add db/schema.sql scripts/db.py scripts/import_deck.py tests/test_db.py
 git commit -m "feat: add Neon Postgres schema, resurfacing logic, and fixed-size queue"
 ```
 
@@ -696,7 +696,7 @@ git commit -m "feat: add scout pipeline runner and GitHub Actions workflow"
 - Test: `web/src/lib/server/auth.test.ts`
 
 **Interfaces:**
-- Consumes: Neon Postgres schema from `scripts/schema.sql`; env vars `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL`, `SESSION_SECRET`.
+- Consumes: Neon Postgres schema from `db/schema.sql`; env vars `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL`, `SESSION_SECRET`.
 - Produces:
   - `web/src/lib/server/auth.ts`:
     - `createSessionCookie(email: string, secret: string, nowMs?: number) -> string` (HMAC-SHA256 signed payload with expiry)
@@ -758,7 +758,7 @@ git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Googl
 - Test: `web/src/lib/server/queries.test.ts`
 
 **Interfaces:**
-- Consumes: `web/src/lib/server/db.ts`, `scripts/schema.sql`.
+- Consumes: `web/src/lib/server/db.ts`, `db/schema.sql`.
 - Produces:
   - `STATUSES` in `statuses.ts`: `["new", "watch", "ordered", "dismissed"]` (single editable list + labels/colors; UI never hardcodes status enums).
   - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `bucket`, `role`, `pivot`, `minScore`, `includeDismissed`.
@@ -820,7 +820,7 @@ git commit -m "feat: add Draft Watchlist, Upgrades, Progress views, detail drawe
   - `web/src/lib/server/github.ts`: optionally mirror the saved list **and roles** in one GitHub commit in a format that can also seed a fresh deck. Do not mirror the raw upload when it differs from what was saved.
   - `POST /api/decks/[id]/preview`: parses pasted text or uploaded CSV, returns the full diff, card count, row errors, and the deck revision being compared, without modifying DB.
   - `POST /api/decks/[id]/import`: recompute and validate the reviewed replacement against the current deck revision, require explicit partial confirmation if there were row errors, then save list and roles transactionally. Report the live save and mirror result separately (`not_requested`, `committed`, or `failed`); a requested mirror failure is visible and does not undo the DB save.
-  - `README.md`: concise end-to-end setup guide covering: (1) free Google AI Studio `GEMINI_API_KEY` creation, (2) Neon Postgres provisioning & `schema.sql`, (3) Google OAuth client + `ALLOWED_EMAIL`, (4) Vercel deployment & env vars, (5) GitHub Actions secrets, (6) seeding the first-wave decks & running `scout.py` / `import_deck.py`.
+  - `README.md`: concise end-to-end setup guide covering: (1) free Google AI Studio `GEMINI_API_KEY` creation, (2) Neon Postgres provisioning & `db/schema.sql`, (3) Google OAuth client + `ALLOWED_EMAIL`, (4) Vercel deployment & env vars, (5) GitHub Actions secrets, (6) seeding the first-wave decks & running `scout.py` / `import_deck.py`.
 
 - [ ] **Step 1: Write failing tests in `web/src/lib/server/moxfield.test.ts`**
 

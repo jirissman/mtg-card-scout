@@ -199,6 +199,8 @@ All 10 decks are **Commander** (`format` stays configurable in `manifest.json` s
 ```text
 mtg-card-scout/
 ├── .github/workflows/scout.yml      # Scheduled + manual workflow_dispatch
+├── db/
+│   └── schema.sql                   # Shared Neon Postgres schema (used by scripts/ and web/)
 ├── decks/
 │   ├── manifest.json                # Deck metadata, format, color identity, opt-in hard_rejects
 │   ├── <deck>.md                    # Concise testable deck rubrics
@@ -210,7 +212,7 @@ mtg-card-scout/
 │   ├── scryfall.py                  # Scryfall query, pagination, normalization, oracle_hash
 │   ├── filters.py                   # Deterministic per-deck pre-filter + decklist diff
 │   ├── evaluator.py                 # Provider-agnostic eval interface + Gemini adapter + retries
-│   └── db.py                        # Neon Postgres schema, upserts, fixed-size queue queries
+│   └── db.py                        # Neon Postgres connection, upserts, fixed-size queue queries
 ├── web/                             # SvelteKit (TypeScript) mobile-first UI + API routes (Vercel)
 ├── tests/                           # Unit tests (filters, diff, hashing, queue priority, import parser)
 └── docs/superpowers/specs/
@@ -222,7 +224,7 @@ mtg-card-scout/
 
 ## 6. Left to the Builder
 
-- Exact Neon Postgres DDL, indexes, and migration script (preserving uniqueness on `(deck_id, oracle_id, oracle_hash)`, sticky triage rows, and flexible text status column).
+- Exact Neon Postgres DDL in `db/schema.sql`, indexes, and migration script (preserving uniqueness on `(deck_id, oracle_id, oracle_hash)`, sticky triage rows, and flexible text status column).
 - Exact Scryfall `/sets` heuristic for active spoiler windows (e.g., `released_at` within upcoming/recent window + `set_type` filters), verified against live Scryfall responses during implementation.
 - Verify that the released discovery query actually finds the original paper release for cards with unusual release histories, including digital-first cards. Adjust discovery if needed to preserve the first-paper-printing scope.
 - Exact Moxfield export parsing (checking real CSV/text exports for whether custom `#tags`/roles are included, plus DFC names like `Front // Back`, commanders, and sideboards/maybeboards).
