@@ -1,18 +1,17 @@
-import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import test from 'node:test';
 import { OAuth2Client } from 'google-auth-library';
 import pg from 'pg';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { startApp } from './http.js';
 
-test('a verified owner sees the latest persisted Evaluation per deck and card after reload', async (t) => {
-  assert.ok(process.env.TEST_DATABASE_URL, 'set TEST_DATABASE_URL to a disposable Postgres database');
+test('a verified owner sees the latest persisted Evaluation per deck and card after reload', async () => {
+  expect(process.env.TEST_DATABASE_URL, 'set TEST_DATABASE_URL to a disposable Postgres database').toBeTruthy();
   const schema = `watchlist_test_${randomUUID().replaceAll('-', '')}`;
   const dbUrl = new URL(process.env.TEST_DATABASE_URL);
   const db = new pg.Client({ connectionString: dbUrl.href });
   await db.connect();
-  t.after(async () => {
+  onTestFinished(async () => {
     try {
       await db.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     } finally {
@@ -41,24 +40,24 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   process.env.GOOGLE_CLIENT_ID = 'offline-client-id';
   process.env.GOOGLE_CLIENT_SECRET = 'offline-client-secret';
   process.env.SESSION_SECRET = randomUUID() + randomUUID();
-  const request = await startApp(t);
+  const request = await startApp();
 
   const login = await request('/login');
-  assert.equal(login.status, 200);
-  assert.match(await login.text(), /Sign in with Google/);
+  expect(login.status).toBe(200);
+  expect(await login.text()).toMatch(/Sign in with Google/);
 
   async function beginSignIn() {
     const oauth = await request('/auth/google');
-    assert.equal(oauth.status, 303);
-    assert.equal(oauth.headers.get('cache-control'), 'no-store');
+    expect(oauth.status).toBe(303);
+    expect(oauth.headers.get('cache-control')).toBe('no-store');
     const authorization = new URL(oauth.headers.get('location'));
-    assert.equal(authorization.origin, 'https://accounts.google.com');
-    assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
-    assert.equal(authorization.searchParams.get('redirect_uri'), new URL('/auth/callback', oauth.url).href);
+    expect(authorization.origin).toBe('https://accounts.google.com');
+    expect(authorization.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(authorization.searchParams.get('redirect_uri')).toBe(new URL('/auth/callback', oauth.url).href);
     const state = authorization.searchParams.get('state');
     const nonce = authorization.searchParams.get('nonce');
     const challenge = authorization.searchParams.get('code_challenge');
-    assert.ok(state && nonce && challenge);
+    expect(state && nonce && challenge).toBeTruthy();
     const cookie = oauth.headers.getSetCookie()[0].split(';')[0];
     return { callback: `/auth/callback?code=offline-code&state=${state}`, nonce, challenge, cookie };
   }
@@ -66,54 +65,54 @@ test('a verified owner sees the latest persisted Evaluation per deck and card af
   // Stand in only for the two Google network operations, not the app's callback or session.
   let flow = await beginSignIn();
   let claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true };
-  const exchange = t.mock.method(OAuth2Client.prototype, 'getToken', async ({ code, codeVerifier }) => {
-    assert.equal(code, 'offline-code');
-    assert.equal(createHash('sha256').update(codeVerifier).digest('base64url'), flow.challenge);
+  const exchange = vi.spyOn(OAuth2Client.prototype, 'getToken').mockImplementation(async ({ code, codeVerifier }) => {
+    expect(code).toBe('offline-code');
+    expect(createHash('sha256').update(codeVerifier).digest('base64url')).toBe(flow.challenge);
     return { tokens: { id_token: 'offline-id-token' } };
   });
-  t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async (options) => {
-    assert.deepEqual(options, { idToken: 'offline-id-token', audience: 'offline-client-id' });
+  vi.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockImplementation(async (options) => {
+    expect(options).toEqual({ idToken: 'offline-id-token', audience: 'offline-client-id' });
     return { getPayload: () => claims };
   });
 
   const badState = await request('/auth/callback?code=offline-code&state=wrong', { cookie: flow.cookie });
-  assert.equal(badState.status, 403);
-  assert.equal(exchange.mock.callCount(), 0);
+  expect(badState.status).toBe(403);
+  expect(exchange).not.toHaveBeenCalled();
   for (const rejected of [{ email_verified: false }, { email: 'not-owner@example.test' }, { nonce: 'different-nonce' }]) {
     flow = await beginSignIn();
     claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true, ...rejected };
     const denied = await request(flow.callback, { cookie: flow.cookie });
-    assert.equal(denied.status, 403);
-    assert.ok(!denied.headers.getSetCookie().some((cookie) => cookie.startsWith('__Host-scout-session=')));
+    expect(denied.status).toBe(403);
+    expect(denied.headers.getSetCookie().some((cookie) => cookie.startsWith('__Host-scout-session='))).toBe(false);
   }
 
   flow = await beginSignIn();
   claims = { nonce: flow.nonce, email: 'owner@example.test', email_verified: true };
   const signedIn = await request(flow.callback, { cookie: flow.cookie });
-  assert.equal(signedIn.status, 303);
-  assert.equal(signedIn.headers.get('location'), '/');
-  assert.equal(signedIn.headers.get('cache-control'), 'no-store');
+  expect(signedIn.status).toBe(303);
+  expect(signedIn.headers.get('location')).toBe('/');
+  expect(signedIn.headers.get('cache-control')).toBe('no-store');
   const sessionCookie = signedIn.headers.getSetCookie().find((cookie) => cookie.startsWith('__Host-scout-session='));
   for (const attribute of [/;\s*Secure/i, /;\s*HttpOnly/i, /;\s*SameSite=Lax/i, /;\s*Max-Age=28800/i]) {
-    assert.match(sessionCookie, attribute);
+    expect(sessionCookie).toMatch(attribute);
   }
   const cookie = sessionCookie.split(';')[0];
-  assert.equal((await request('/', { cookie: `${cookie}x` })).status, 303);
+  expect((await request('/', { cookie: `${cookie}x` })).status).toBe(303);
 
   const page = await request('/', { cookie });
-  assert.equal(page.status, 200);
-  assert.equal(page.headers.get('cache-control'), 'no-store');
+  expect(page.status).toBe(200);
+  expect(page.headers.get('cache-control')).toBe('no-store');
   const html = await page.text();
   for (const label of [
     'Draft Watchlist', 'Scrap Trawler', 'Artifact Workshop', 'Sleeper', 'Score: 7/10', 'Unverified',
     'Three mana is crowded.', 'Graveyard Workshop', 'Needs a sacrifice outlet.'
   ]) {
-    assert.ok(html.includes(label), `missing ${label}`);
+    expect(html, `missing ${label}`).toContain(label);
   }
-  assert.doesNotMatch(html, /Old card name|Old bear case/);
+  expect(html).not.toMatch(/Old card name|Old bear case/);
 
   await db.query("UPDATE evaluations SET chaff_check = 'Reloaded bear case.' WHERE deck_id = 'deck-a' AND gameplay_revision = 'latest'");
   const reloaded = await request('/', { cookie });
-  assert.equal(reloaded.status, 200);
-  assert.match(await reloaded.text(), /Reloaded bear case\./);
+  expect(reloaded.status).toBe(200);
+  expect(await reloaded.text()).toMatch(/Reloaded bear case\./);
 });
