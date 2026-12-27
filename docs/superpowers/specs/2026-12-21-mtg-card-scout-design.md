@@ -23,7 +23,7 @@ Magic releases far too many cards to review by hand. The user runs roughly 10 Co
 ### Goals
 - Scout **100% of paper-legal first-printing Magic cards** (main sets, Commander precons, Universes Beyond, Secret Lair, Jumpstart, bonus sheets, promos, etc.), counting either an eligible card's evaluation or a recorded filter outcome for each active deck. The Draft Watchlist also covers reprints in the draft set.
 - Score every candidate card directly against each active deck's rules, current decklist, and **per-card roles/slots**—never gating on EDHREC popularity.
-- Run **per-card (or tiny configurable batch)** LLM evaluations with **bear-case-first reasoning** (`chaff_check` before score) for high-signal evaluations instead of dumping entire sets into one prompt.
+- Run **per-card (or tiny configurable batch)** LLM evaluations with **bear-case-first reasoning** (`bear_case` before score) for high-signal evaluations instead of dumping entire sets into one prompt.
 - Produce **one stable, mode-independent evaluation per card** (and `oracle_hash`); let Python and the web UI apply looser surfacing thresholds for the Draft Watchlist and tighter thresholds for online ordering.
 - Catch both obvious staples (`Staple`) and weird synergy gems (`Sleeper`).
 - Persist evaluations, backfill progress, deck roles/snapshots, and **per-card, per-deck triage statuses** (starting simple: `new`, `watch`, `ordered`, `dismissed`, easy to evolve as the product gets used) in a lightweight hosted Postgres database synced across phone and desktop.
@@ -77,7 +77,7 @@ GitHub Actions (daily/weekly cron + manual dispatch: set_code / month / decks / 
       1. Scryfall ingestion (first printings, draft-set membership, eligibility reconciliation, polite throttling)
       2. Queue selector (draft first printings → draft reprints → gameplay updates → newest unfinished backfill pairs; separate evaluation and scan caps)
       3. Deterministic per-deck pre-filter (format legality, color identity, decklist diff, deck-specific hard rejects)
-      4. Per-card / tiny-batch LLM structured JSON eval via provider adapter (default: Gemini; bear case first: chaff_check → bucket + score + slot)
+      4. Per-card / tiny-batch LLM structured JSON eval via provider adapter (default: Gemini; bear case first: bear_case → verdict + score + slot)
       5. Immediate checkpoint upsert into Neon Postgres (resumable on error/rate limit)
       6. Optional Markdown snapshot report written as workflow artifact or repo summary
   ↕
@@ -85,7 +85,7 @@ Neon Serverless Postgres (cards, set membership, filter outcomes, deck_evals, ca
   ↕
 SvelteKit Web App on Vercel (mobile-first UI + server API routes, Google OAuth + ALLOWED_EMAIL allowlist)
   - Draft Watchlist (filter by set, looser Python/UI threshold)
-  - Upgrades (tighter threshold, deck/bucket/score/role filters)
+  - Upgrades (tighter threshold, deck/verdict/score/role filters)
   - Backfill & Progress view (progress % by YYYY-MM / set_code + last run stats)
   - Deck Sync (paste or upload Moxfield text/CSV export → preview +added / -cut diff → save + optional GitHub commit)
   - Per-card, per-deck triage actions: new | watch | ordered | dismissed (extensible)
@@ -155,8 +155,8 @@ SvelteKit Web App on Vercel (mobile-first UI + server API routes, Google OAuth +
 - **Context sent per call (no `spoiler`/`finalized` mode):** Deck rubric (`<deck>.md`), concise current decklist **grouped by card role/slot** (plus flex slots), and full normalized card JSON (all faces, mana cost, typeline, oracle text, stats, set).
   - Keep the prompt prefix identical per deck so repeated single-card calls stay fast and caching-friendly (enable Gemini context caching later only if benchmarks show it saves cost/latency).
 - **Structured JSON output (per card):**
-  - `chaff_check` (string, **generated first**): Explicit bear case—why this card might be cut compared to the deck's curve, existing cards in that role, or flex slots.
-  - `bucket`: `"Staple"` | `"Sleeper"` | `"Skip"`
+  - `bear_case` (string, **generated first**): Explicit bear case—why this card might be cut compared to the deck's curve, existing cards in that role, or flex slots.
+  - `verdict`: `"Staple"` | `"Sleeper"` | `"Skip"`
   - `pivot` (bool): Whether the card specifically serves the deck's planned pivot.
   - `score` (integer `1`–`10`): Single calibrated deck-fit rating (1–4 chaff/outclassed, 5–6 niche/speculative/situational worth watching, 7–8 genuine upgrade/strong contender, 9–10 slam-dunk staple or irreplaceable synergy).
   - `role` (optional string): Which deck role/slot the card would fill (e.g., `Removal`, `Protection`, `Landfall Payoff`).
@@ -168,7 +168,7 @@ SvelteKit Web App on Vercel (mobile-first UI + server API routes, Google OAuth +
     - **Draft Watchlist:** Show `score >= 5` (or any `Sleeper` / `pivot` tagged `>= 4`) so speculative picks to ask drafters for surface reliably.
     - **Upgrades:** Show released, currently legal cards with `score >= 7` by default, filterable from `1` to `10`.
 - **Idempotency & retry:**
-  - Key evaluations on **`(deck_id, oracle_id, oracle_hash)`** (storing `rubric_hash`, `snapshot_hash`, `provider`, and `model` as metadata). Reuse an existing evaluation for that key. Views use the current gameplay revision, not a superseded evaluation.
+  - Key evaluations on **`(deck_id, card_id, gameplay_revision)`** (storing `rubric_hash`, `snapshot_hash`, `provider`, and `model` as metadata). Reuse an existing evaluation for that key. Views use the current gameplay revision, not a superseded evaluation.
   - Checkpoint each successful result immediately. Serialize runs; if the runner loses a provider response or exits before committing the result, that uncommitted call can be repeated.
   - Exponential backoff on HTTP `429` / transient LLM or Scryfall errors; clean exit with saved progress if daily quota is exhausted.
 
@@ -181,11 +181,11 @@ SvelteKit Web App on Vercel (mobile-first UI + server API routes, Google OAuth +
   - *Note:* Store status as a simple text column with a small UI config list rather than a rigid Postgres enum, so statuses can be added, renamed, or tweaked effortlessly once the user starts living in the app.
 - **Triage rule on text updates:** Finalization alone never changes triage. If a previously triaged card receives a current evaluation for changed gameplay, resurface it with `"Text updated"` in the main view, retaining its prior status. Bypass default score and dismissal filters, but respect eligibility, release requirements, and the selected set/deck. Only a triage action on the current revision clears the review flag.
 - **Core UI screens (mobile-first SvelteKit):**
-  1. **Draft Watchlist:** Filter by draft-set membership (defaulting to newest/active draft set) and deck(s). Shows card image (Scryfall URL), bucket badge, score, role/slot, provisional flag, bear-case summary (`chaff_check`), and one-tap status buttons (`Watch`, `Dismiss`).
-  2. **Upgrades:** Higher default score filter (`≥ 7`), filter by deck, release month/set, bucket (`Staple`/`Sleeper`), `role`, `pivot`, and status (hiding `dismissed` by default). Shows `replaces` candidate and price hint if present.
+  1. **Draft Watchlist:** Filter by draft-set membership (defaulting to newest/active draft set) and deck(s). Shows card image (Scryfall URL), verdict badge, score, role/slot, provisional flag, bear-case summary (`bear_case`), and one-tap status buttons (`Watch`, `Dismiss`).
+  2. **Upgrades:** Higher default score filter (`≥ 7`), filter by deck, release month/set, verdict (`Staple`/`Sleeper`), `role`, `pivot`, and status (hiding `dismissed` by default). Shows `replaces` candidate and price hint if present.
   3. **Backfill & Runs:** Shows `% complete` per `YYYY-MM` month and `set_code`, plus last run stats (cards fetched, pre-filtered, evaluated, errors, provider/model).
   4. **Deck Sync:** Paste or upload Moxfield export (text/CSV), review `+added / -cut` diff, optionally edit card role tags, and save to DB (with optional commit back to `snapshots/` in git).
-  5. **Card detail drawer/modal:** Full Oracle text (all faces), `chaff_check`, `role`, `replaces`, Scryfall link, deck rubric tags, and triage controls across all decks that flagged that card.
+  5. **Card detail drawer/modal:** Full Oracle text (all faces), `bear_case`, `role`, `replaces`, Scryfall link, deck rubric tags, and triage controls across all decks that flagged that card.
 - **Auth:** Google OAuth restricted to `ALLOWED_EMAIL`, issuing an `HttpOnly`, `Secure` session cookie. All reads and writes require login.
 
 ### 5.7 Initial Deck Roster (All Commander)
@@ -199,6 +199,8 @@ All 10 decks are **Commander** (`format` stays configurable in `manifest.json` s
 ```text
 mtg-card-scout/
 ├── .github/workflows/scout.yml      # Scheduled + manual workflow_dispatch
+├── db/
+│   └── schema.sql                   # Shared Neon Postgres schema (used by scripts/ and web/)
 ├── decks/
 │   ├── manifest.json                # Deck metadata, format, color identity, opt-in hard_rejects
 │   ├── <deck>.md                    # Concise testable deck rubrics
@@ -210,7 +212,7 @@ mtg-card-scout/
 │   ├── scryfall.py                  # Scryfall query, pagination, normalization, oracle_hash
 │   ├── filters.py                   # Deterministic per-deck pre-filter + decklist diff
 │   ├── evaluator.py                 # Provider-agnostic eval interface + Gemini adapter + retries
-│   └── db.py                        # Neon Postgres schema, upserts, fixed-size queue queries
+│   └── db.py                        # Neon Postgres connection, upserts, fixed-size queue queries
 ├── web/                             # SvelteKit (TypeScript) mobile-first UI + API routes (Vercel)
 ├── tests/                           # Unit tests (filters, diff, hashing, queue priority, import parser)
 └── docs/superpowers/specs/
@@ -222,7 +224,7 @@ mtg-card-scout/
 
 ## 6. Left to the Builder
 
-- Exact Neon Postgres DDL, indexes, and migration script (preserving uniqueness on `(deck_id, oracle_id, oracle_hash)`, sticky triage rows, and flexible text status column).
+- Exact Neon Postgres DDL in `db/schema.sql`, indexes, and migration script (preserving uniqueness on `(deck_id, card_id, gameplay_revision)`, sticky triage rows, and flexible text status column).
 - Exact Scryfall `/sets` heuristic for active spoiler windows (e.g., `released_at` within upcoming/recent window + `set_type` filters), verified against live Scryfall responses during implementation.
 - Verify that the released discovery query actually finds the original paper release for cards with unusual release histories, including digital-first cards. Adjust discovery if needed to preserve the first-paper-printing scope.
 - Exact Moxfield export parsing (checking real CSV/text exports for whether custom `#tags`/roles are included, plus DFC names like `Front // Back`, commanders, and sideboards/maybeboards).
@@ -233,7 +235,7 @@ mtg-card-scout/
 
 ## 7. Calls Made by Me (Quick Check Before Approval)
 
-- **No LLM `mode`:** Evaluations run once per `(deck_id, oracle_id, oracle_hash)`; `provisional` is computed in Python and visibility thresholds (`>= 5` / Sleeper/pivot `>= 4` for Draft Watchlist, `>= 7` for upgrades view) live in Python/UI.
+- **No LLM `mode`:** Evaluations run once per `(deck_id, card_id, gameplay_revision)`; `provisional` is computed in Python and visibility thresholds (`>= 5` / Sleeper/pivot `>= 4` for Draft Watchlist, `>= 7` for upgrades view) live in Python/UI.
 - **Bounded queue:** Separate caps on LLM work and scanned pairs, durable filter outcomes, and resumption of unfinished deck slices within each priority tier.
 - **Rubric/snapshot changes:** Separate `rubric_hash` and `snapshot_hash`; retain still-eligible older scores as stale and defer deliberate rescoring.
 - **Flexible triage statuses:** Starting with `new`, `watch`, `ordered`, `dismissed` as plain text (not a locked DB enum) so statuses can evolve with real usage.

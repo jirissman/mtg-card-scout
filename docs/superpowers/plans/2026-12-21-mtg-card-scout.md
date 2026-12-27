@@ -6,7 +6,7 @@
 
 **Architecture:** A GitHub Actions Python 3.12 pipeline discovers paper-legal first printings, fetches draft-set membership (including reprints), and refreshes release and legality data separately. It checkpoints per-deck filter outcomes and mode-independent evaluations in Neon Postgres, with separate bounds for LLM work and scanned pairs. An authenticated SvelteKit app on Vercel serves the Draft Watchlist, Upgrades, triage, Backfill progress, and Neon-authoritative Deck Sync with optional GitHub mirroring.
 
-**Tech Stack:** Python 3.12 (`httpx`, `psycopg[binary]`, `pydantic`, `google-genai`, `pytest`), Neon Serverless Postgres, GitHub Actions, SvelteKit (TypeScript, `@sveltejs/adapter-vercel`, `@neondatabase/serverless`, `vitest`).
+**Tech Stack:** Python 3.12 (`httpx`, `psycopg[binary]`, `pydantic`, `google-genai`, `pytest`), Neon Serverless Postgres, GitHub Actions, SvelteKit (TypeScript, deployed to Vercel, server-only Postgres access, `vitest`).
 
 **Spec:** [2026-12-21-mtg-card-scout-design.md](../specs/2026-12-21-mtg-card-scout-design.md)
 
@@ -15,7 +15,7 @@
 - **No hardcoded `2022` floor:** Backfill steps backward from newest unanalyzed cards; `BACKFILL_FLOOR` is optional and unset by default.
 - **No `tier` field on deck config:** `decks/manifest.json` uses `active: bool` only.
 - **No LLM eval `mode`:** Evaluations run once per `(deck_id, oracle_id, oracle_hash)`; `provisional` is computed in Python and visibility thresholds (`>= 5` or `Sleeper`/`pivot` `>= 4` for Draft Watchlist; `>= 7` for Upgrades view) live in Python/UI.
-- **Bear-case-first structured JSON:** LLM schema generates `chaff_check` before `bucket`, `pivot`, `score`, `role`, `replaces`, and `summary`.
+- **Bear-case-first structured JSON:** LLM schema generates `bear_case` before `verdict`, `pivot`, `score`, `role`, `replaces`, and `summary`.
 - **Flexible triage statuses:** Start with `new`, `watch`, `ordered`, `dismissed` as plain `TEXT` (not a Postgres `ENUM`) driven by a single UI config list so statuses remain easy to evolve.
 - **Provider-agnostic LLM layer:** Prompt, schema, retry logic, and DB persistence live outside the provider adapter (`LLM_PROVIDER`, default `gemini`, configurable `LLM_MODEL` / `GEMINI_MODEL`).
 - **Single-user Google OAuth:** All reads, writes, deck imports, and future trigger routes require a valid `HttpOnly`, `Secure` signed session cookie belonging to `ALLOWED_EMAIL`. `DATABASE_URL` and secrets never reach client bundles.
@@ -47,20 +47,17 @@
 - `scripts/import_deck.py` — CLI wrapper around `moxfield.py` + `db.py` to preview and apply live deck updates.
 - `scripts/filters.py` — Deterministic per-deck pre-filter (format legality w/ unreleased spoiler allowance, color identity, decklist diff, opt-in `hard_rejects`).
 - `scripts/evaluator.py` — Provider-agnostic `evaluate_cards` interface, bear-case-first prompt builder, retry/backoff handler, and `GeminiAdapter` (`google-genai`).
-- `scripts/schema.sql` — Neon Postgres DDL for cards, draft-set membership, live decklists, evaluations, filter outcomes, triage, and run progress.
+- `db/schema.sql` — Neon Postgres DDL for cards, draft-set membership, live decklists, evaluations, filter outcomes, triage, and run progress.
 - `scripts/db.py` — Neon Postgres connection, migration runner, upserts, `provisional` reconciliation, text-update resurfacing, and fixed-size queue queries.
 - `scripts/scout.py` — CLI entry point tying together Scryfall ingest → queue → pre-filter → evaluator → immediate checkpoint upsert → optional Markdown summary.
 - `.github/workflows/scout.yml` — Scheduled cron + `workflow_dispatch` inputs (`set_code`, `month`, `decks`, `max_evals`).
 - `decks/manifest.example.json`, `decks/example.md` — Template deck config/rubric ready to copy when seeding the first-wave decks (Arcades, Killian, Shelob, Toph).
-- `web/` — SvelteKit TypeScript app (`@sveltejs/adapter-vercel`):
-  - `web/src/lib/config/statuses.ts` — Editable status list (`new`, `watch`, `ordered`, `dismissed`).
-  - `web/src/lib/server/db.ts` — Server-only Neon Postgres query module.
-  - `web/src/lib/server/auth.ts` — Google OAuth flow + HMAC-signed `HttpOnly` cookie + `ALLOWED_EMAIL` check.
-  - `web/src/lib/server/moxfield.ts` — Shared TS Moxfield parser & diff helper for the Deck Sync UI.
-  - `web/src/lib/server/github.ts` — Optional GitHub snapshot mirror for saved decklists and roles.
-  - `web/src/hooks.server.ts` — Global session guard requiring auth on all non-auth routes.
+- `web/` — SvelteKit TypeScript app deployed to Vercel. Use the framework's current conventions for file layout; the plan names responsibilities, not files:
+  - An editable status list (`new`, `watch`, `ordered`, `dismissed`) that the UI never hardcodes.
+  - Server-only modules for Postgres queries, owner sign-in and sessions, the Moxfield parser and diff, and the optional GitHub snapshot mirror.
+  - A global guard that requires the owner's session on every route except sign-in.
   - Routes: `/login`, `/auth/google`, `/auth/callback`, `/auth/logout`, `/` (Draft Watchlist), `/upgrades`, `/progress`, `/sync`, `/api/cards`, `/api/triage`, `/api/progress`, `/api/decks/[id]/preview`, `/api/decks/[id]/import`.
-  - Components: `CardTile.svelte`, `CardDetailDrawer.svelte`, `StatusButtons.svelte`, `NavBar.svelte`.
+  - Components for the nav bar, card tile, card detail drawer, and status buttons.
 - `tests/` — Pytest suite mirroring `scripts/`.
 
 ---
@@ -163,7 +160,7 @@ Key details:
 - `pyproject.toml`: Python `>=3.12`, dependencies `httpx>=0.27`, `psycopg[binary]>=3.2`, `pydantic>=2.8`, `google-genai>=1.0`; optional dev dep `pytest>=8.0`; `[tool.pytest.ini_options]` with `pythonpath = ["."]`.
 - `Card` derives `release_month` (`YYYY-MM`) from `released_at[:7]`.
 - `HardRejects`: `max_mv: float | None = None`, `bypass_on_keywords: list[str] = []`, `bypass_on_oracle_regex: list[str] = []`, `disallowed_land_regex: list[str] = []`.
-- `CardEval` fields **in order**: `chaff_check: str`, `bucket: Literal["Staple", "Sleeper", "Skip"]`, `pivot: bool`, `score: int` (`ge=1, le=10`), `role: str | None = None`, `replaces: str | None = None`, `summary: str`.
+- `CardEval` fields **in order**: `bear_case: str`, `verdict: Literal["Staple", "Sleeper", "Skip"]`, `pivot: bool`, `score: int` (`ge=1, le=10`), `role: str | None = None`, `replaces: str | None = None`, `summary: str`.
 - `DeckConfig` explicitly has **no `tier` field** (`id`, `name`, `active`, `format`, `commander`, `color_identity`, `bracket`, `snapshot_path`, `rubric_path`, `hard_rejects`).
 - `compute_oracle_hash` hashes canonical gameplay fields: `layout`, sorted `color_identity` and `keywords`, and ordered `faces` (`name`, `mana_cost`, `type_line`, `oracle_text`, `power`, `toughness`, `loyalty`, `defense`). Excludes `legalities`, provisional/release state, and printing metadata. `oracle_id` identifies the card separately.
 - `compute_snapshot_hash` represents the scouting context (commander and mainboard cards and roles), not unrelated sideboard or maybeboard changes.
@@ -533,7 +530,7 @@ def test_prompt_prefix_groups_roles_and_omits_eval_mode():
 
 def test_retry_recovers_from_transient_429_and_raises_on_quota_exhaustion():
     sleeps = []
-    ev = CardEval(chaff_check="Solid 0/5 body.", bucket="Sleeper", pivot=False, score=7, role="Blocker", replaces=None, summary="Fits defender synergy.")
+    ev = CardEval(bear_case="Solid 0/5 body.", verdict="Sleeper", pivot=False, score=7, role="Blocker", replaces=None, summary="Fits defender synergy.")
     p = FakeProvider([RuntimeError("429 Too Many Requests"), [ev]])
     res = evaluate_cards_with_retry(p, "prefix", [_card()], max_retries=3, sleep_fn=sleeps.append)
     assert res == [ev] and len(sleeps) == 1 and p.calls == 2
@@ -551,7 +548,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.evaluator'`.
 - [ ] **Step 3: Implement `scripts/evaluator.py`**
 
 Key details:
-- Keep `chaff_check` first in the JSON schema instructions and `CardEval` model so bear-case reasoning precedes `bucket` and `score`.
+- Keep `bear_case` first in the JSON schema instructions and `CardEval` model so bear-case reasoning precedes `verdict` and `score`.
 - Stable prompt prefix per deck (same byte-for-byte text for every card evaluated against that deck) so caching stays hot.
 - Exponential backoff on transient HTTP `429` / `503` / timeout errors; raise `QuotaExhaustedError` immediately (no retry loop) when a daily-quota signal appears so `scout.py` exits cleanly with saved progress.
 - Pass the run's remaining evaluation budget through the retry path: debit each submitted card/deck pair before every provider request, including retries, and never retry beyond the cap. A failed or invalid response is not a completed evaluation.
@@ -575,7 +572,7 @@ git commit -m "feat: add provider-agnostic evaluator interface and Gemini adapte
 ### Task 6: Neon Postgres Schema, Checkpointing, Triage & Queue Queries
 
 **Files:**
-- Create: `scripts/schema.sql`
+- Create: `db/schema.sql`
 - Create: `scripts/db.py`
 - Modify: `scripts/import_deck.py` (wire live apply to the transactional replacement)
 - Test: `tests/test_db.py`
@@ -583,13 +580,13 @@ git commit -m "feat: add provider-agnostic evaluator interface and Gemini adapte
 **Interfaces:**
 - Consumes: `scripts.models.Card`, `scripts.models.DeckCard`, `scripts.models.EvalRecord`, `scripts.models.RunStats`.
 - Produces:
-  - `scripts/schema.sql` tables:
+  - `db/schema.sql` tables:
     - `cards` (one row per `oracle_id`, with current gameplay/hash and legalities, plus original paper first-printing release metadata for Backfill)
     - `draft_set_cards` (membership keyed by set code and `oracle_id`; preserve draft-set printing metadata separately)
     - `deck_state` (whether a live list exists, current rubric and scouting snapshot hashes, and an import revision for preview/confirm consistency)
     - `deck_cards` (`deck_id`, `board`, `normalized_name`, `name`, `qty`, `roles JSONB`, `note`, `updated_at`, `PK(deck_id, board, normalized_name)`)
     - `pair_filter_outcomes` (one current outcome per deck/card pair, with decision and reason plus the gameplay, legality/release state, and deck inputs needed to decide whether it is still valid)
-    - `deck_evals` (`deck_id`, `oracle_id`, `oracle_hash`, `chaff_check`, `bucket`, `pivot BOOLEAN`, `score INT`, `role`, `replaces`, `summary`, `unverified BOOLEAN`, `rubric_hash`, `snapshot_hash`, `provider`, `model`, `evaluated_at`, `PK(deck_id, oracle_id, oracle_hash)`)
+    - `deck_evals` (`deck_id`, `oracle_id`, `oracle_hash`, `bear_case`, `verdict`, `pivot BOOLEAN`, `score INT`, `role`, `replaces`, `summary`, `unverified BOOLEAN`, `rubric_hash`, `snapshot_hash`, `provider`, `model`, `evaluated_at`, `PK(deck_id, oracle_id, oracle_hash)`)
     - `card_triage` (`deck_id`, `oracle_id`, `status TEXT` — NOT an enum!, `last_seen_oracle_hash`, `prior_status TEXT`, `needs_review BOOLEAN`, `updated_at`, `PK(deck_id, oracle_id)`)
     - durable scheduled deck-slice checkpoints per priority tier; `runs` with scan, submission and completed evaluation counts, errors, and stop reason
   - `class ScoutDB`:
@@ -615,7 +612,7 @@ Tests cover:
 Run: `pytest tests/test_db.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'scripts.db'`.
 
-- [ ] **Step 3: Create `scripts/schema.sql` and `scripts/db.py`**
+- [ ] **Step 3: Create `db/schema.sql` and `scripts/db.py`**
 
 Index the actual membership, revision, progress, and queue lookups. Keep queue and review policies unit-testable, but verify the SQL applies them on persisted data. Add a database-backed run lock shared by CLI and Actions; a second runner reports that another run is active instead of submitting duplicate work.
 
@@ -627,7 +624,7 @@ Expected: PASS (live test skipped cleanly if `TEST_DATABASE_URL` unset).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add scripts/schema.sql scripts/db.py scripts/import_deck.py tests/test_db.py
+git add db/schema.sql scripts/db.py scripts/import_deck.py tests/test_db.py
 git commit -m "feat: add Neon Postgres schema, resurfacing logic, and fixed-size queue"
 ```
 
@@ -682,95 +679,68 @@ git commit -m "feat: add scout pipeline runner and GitHub Actions workflow"
 
 ---
 
-### Task 8: SvelteKit Scaffolding, Neon Client & Google OAuth Allowlist Auth
+### Task 8: SvelteKit App & Google Sign-In Allowlist
 
-**Files:**
-- Create: `web/` SvelteKit TypeScript project (`package.json`, `svelte.config.js` w/ `@sveltejs/adapter-vercel`, `vite.config.ts`, `tsconfig.json`, `src/app.html`, `src/app.css`, `src/app.d.ts`)
-- Create: `web/src/lib/server/db.ts`
-- Create: `web/src/lib/server/auth.ts`
-- Create: `web/src/hooks.server.ts`
-- Create: `web/src/routes/login/+page.svelte`
-- Create: `web/src/routes/auth/google/+server.ts`
-- Create: `web/src/routes/auth/callback/+server.ts`
-- Create: `web/src/routes/auth/logout/+server.ts`
-- Test: `web/src/lib/server/auth.test.ts`
+**Outcome:** A SvelteKit TypeScript app in `web/`, deployed to Vercel, that only the owner can use.
 
 **Interfaces:**
-- Consumes: Neon Postgres schema from `scripts/schema.sql`; env vars `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL`, `SESSION_SECRET`.
+- Consumes: the Postgres schema in `db/schema.sql`; env vars `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL`, `SESSION_SECRET`.
 - Produces:
-  - `web/src/lib/server/auth.ts`:
-    - `createSessionCookie(email: string, secret: string, nowMs?: number) -> string` (HMAC-SHA256 signed payload with expiry)
-    - `verifySessionCookie(token: string | undefined, secret: string, allowedEmail: string, nowMs?: number) -> { email: string } | null`
-    - `isEmailAllowed(email: string | undefined, allowedEmail: string) -> boolean` (case-insensitive exact match, timing-safe comparison)
-    - `buildGoogleAuthUrl(clientId: string, redirectUri: string, state: string) -> string`
-  - `web/src/hooks.server.ts`: allows `/login` and `/auth/*` publicly; returns `401` for unauthenticated `/api/*` requests and redirects page requests to `/login`.
-  - `web/src/lib/server/db.ts`: server-only `getSql()` using `@neondatabase/serverless` (reading `$env/dynamic/private`).
+  - Google sign-in (`/login`, `/auth/google`, `/auth/callback`, `/auth/logout`) that admits only the verified `ALLOWED_EMAIL` and issues a signed, expiring, `HttpOnly` session cookie.
+  - A global guard: sign-in routes are public; unauthenticated `/api/*` and page-data requests get `401`; other page requests redirect to `/login`.
+  - Server-only Postgres access reading `DATABASE_URL` from private env, so the URL never reaches client bundles.
 
-- [ ] **Step 1: Scaffold `web/` with SvelteKit + `@sveltejs/adapter-vercel` + `@neondatabase/serverless` + `vitest` and write failing auth tests in `web/src/lib/server/auth.test.ts`**
+- [ ] **Step 1: Scaffold `web/` with the framework's current tooling and write failing session and access tests**
 
 Test cases:
-- Valid signed cookie for `ALLOWED_EMAIL` verifies and returns `{ email }`.
-- Tampered signature, expired cookie, missing cookie, or wrong email returns `null`.
-- `isEmailAllowed("Owner@Example.com", "owner@example.com")` is `true`; `"other@example.com"` is `false`.
+- A session for the allowed email is accepted until it expires.
+- A tampered, expired, missing, foreign-key-signed, or other-email session is rejected.
+- Email matching is case-insensitive (`Owner@Example.com` matches `owner@example.com`).
+- Anonymous requests to pages, page data, and `/api` are denied.
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
-Run: `npm --prefix web test -- --run`
-Expected: FAIL (`auth.ts` missing).
+Run: `npm --prefix web test`
+Expected: FAIL.
 
-- [ ] **Step 3: Implement `auth.ts`, `db.ts`, `hooks.server.ts`, and auth routes**
+- [ ] **Step 3: Implement sign-in, sessions, the guard, and Postgres access**
 
 Key details:
-- Use Web Crypto / Node `crypto` HMAC-SHA256 + `timingSafeEqual` (zero heavy auth framework dependency).
-- OAuth callback validates `state` cookie (CSRF protection), exchanges `code` with Google's token endpoint, verifies `id_token` / `userinfo` email (`email_verified === true`), rejects non-allowlisted email with `403`, sets `HttpOnly; SameSite=Lax; Secure` (in prod) cookie.
-- All DB access lives under `src/lib/server/` so SvelteKit guarantees `DATABASE_URL` can never enter client bundles.
+- Use maintained libraries for Google OAuth and session signing rather than hand-rolled crypto, and validate env and untrusted input with schemas where they enter the app.
+- The callback validates `state` (CSRF), uses PKCE and a nonce, requires `email_verified === true`, rejects non-allowlisted email with `403`, and sets a `Secure; HttpOnly; SameSite=Lax` cookie.
 
 - [ ] **Step 4: Run vitest and verify check/build**
 
-Run: `npm --prefix web test -- --run && npm --prefix web run check`
+Run: `npm --prefix web test && npm --prefix web run check && npm --prefix web run build`
 Expected: PASS, 0 TypeScript/Svelte errors.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add web/
-git commit -m "feat: scaffold SvelteKit app on Vercel with Neon client and Google OAuth"
+git commit -m "feat: scaffold SvelteKit app on Vercel with Google sign-in allowlist"
 ```
 
 ---
 
 ### Task 9: Core Scouting Views & Card Detail / Triage API
 
-**Files:**
-- Create: `web/src/lib/config/statuses.ts`
-- Create: `web/src/lib/server/queries.ts`
-- Create: `web/src/routes/api/cards/+server.ts`
-- Create: `web/src/routes/api/triage/+server.ts`
-- Create: `web/src/routes/api/progress/+server.ts`
-- Create: `web/src/lib/components/NavBar.svelte`
-- Create: `web/src/lib/components/StatusButtons.svelte`
-- Create: `web/src/lib/components/CardTile.svelte`
-- Create: `web/src/lib/components/CardDetailDrawer.svelte`
-- Create: `web/src/routes/+layout.svelte`
-- Create: `web/src/routes/+page.server.ts` & `+page.svelte` (Draft Watchlist)
-- Create: `web/src/routes/upgrades/+page.server.ts` & `+page.svelte` (Upgrades / Online Order)
-- Create: `web/src/routes/progress/+page.server.ts` & `+page.svelte` (Backfill & Runs)
-- Test: `web/src/lib/server/queries.test.ts`
+**Outcome:** Mobile-first Draft Watchlist (`/`), Upgrades (`/upgrades`), and Progress (`/progress`) views, a card detail drawer, and the triage API.
 
 **Interfaces:**
-- Consumes: `web/src/lib/server/db.ts`, `scripts/schema.sql`.
+- Consumes: Task 8's server-only Postgres access and `db/schema.sql`.
 - Produces:
-  - `STATUSES` in `statuses.ts`: `["new", "watch", "ordered", "dismissed"]` (single editable list + labels/colors; UI never hardcodes status enums).
-  - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `bucket`, `role`, `pivot`, `minScore`, `includeDismissed`.
-    - `view=fnm` joins selected draft-set membership, shows provisional spoilers when eligible, and defaults to `score >= 5` OR `((bucket = 'Sleeper' OR pivot = true) AND score >= 4)`. Browsing never triggers a run.
+  - One editable status list: `["new", "watch", "ordered", "dismissed"]` with labels and colors; the UI never hardcodes status enums.
+  - `GET /api/cards` query params: `view=fnm|upgrades`, `set`, `month`, `deck`, `verdict`, `role`, `pivot`, `minScore`, `includeDismissed`.
+    - `view=fnm` joins selected draft-set membership, shows provisional spoilers when eligible, and defaults to `score >= 5` OR `((verdict = 'Sleeper' OR pivot = true) AND score >= 4)`. Browsing never triggers a run.
     - `view=upgrades` uses first-printing set/month for filtering, requires released and currently legal cards, and defaults to `score >= 7`.
     - Both views use current gameplay revisions. Hide currently ineligible pairs (including cards newly present in the live mainboard/command zone), and mark still-eligible scores with older context as stale. Hide `dismissed` by default; `needs_review=true` overrides default score and dismissal filtering in the main view, not eligibility, release requirements, or selected set/deck.
   - `POST /api/triage` JSON body: `{ deck_id, oracle_id, status, oracle_hash }` — conditionally upserts against the current gameplay revision, clears `needs_review`, and records `last_seen_oracle_hash`. Return `409` for a stale revision without changing review state.
   - `GET /api/progress`: returns counts and `% complete` by first-printing month and set, plus latest runs. Denominator: tracked first-printing cards × active decks within scope. Numerator: pairs with a valid filter rejection or still-reusable evaluation. An empty scope is not reported as 100% complete.
 
-- [ ] **Step 1: Write failing tests in `web/src/lib/server/queries.test.ts`**
+- [ ] **Step 1: Write failing web tests for the view filters and triage API**
 
-Test lens filter builder:
+Test cases:
 - `fnm` default includes `score=5`, includes `Sleeper` with `score=4`, includes `pivot=true` with `score=4`, excludes `Skip` with `score=4`.
 - Default Upgrades excludes provisional and ineligible cards even with a high score. A low-scoring dismissed card with a current `needs_review` flag resurfaces with `"Text updated"` in the matching set/deck but cannot bypass eligibility or release requirements.
 - A newly added mainboard card disappears without deleting triage; a still-eligible card evaluated against an older snapshot stays visible with a stale-context indicator.
@@ -778,19 +748,19 @@ Test lens filter builder:
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
-Run: `npm --prefix web test -- --run`
+Run: `npm --prefix web test`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `statuses.ts`, `queries.ts`, API routes, components, and the three mobile-first views**
+- [ ] **Step 3: Implement the status list, queries, API routes, components, and the three views**
 
 Key details:
-- Mobile-first layout: sticky bottom or compact top `NavBar` (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `bucket`/`score`/`role`/`provisional`/`Text updated` badges, `chaff_check` bear case readable at a glance, one-tap status buttons.
-- `CardDetailDrawer` shows all card faces (full Oracle text), `chaff_check`, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
+- Mobile-first layout: sticky bottom or compact top nav bar (`Draft Watchlist`, `Upgrades`, `Progress`, `Sync`), card image from Scryfall `image_url`, visible `verdict`/`score`/`role`/`provisional`/`Text updated` badges, the bear case readable at a glance, one-tap status buttons.
+- The card detail drawer shows all card faces (full Oracle text), the bear case, `role`, `replaces`, Scryfall link, and triage controls across every deck that flagged that card.
 - Do **not** include any V2 trigger button yet (leave clean comment/route placeholder note only if needed).
 
 - [ ] **Step 4: Run vitest, type check, and production build**
 
-Run: `npm --prefix web test -- --run && npm --prefix web run check && npm --prefix web run build`
+Run: `npm --prefix web test && npm --prefix web run check && npm --prefix web run build`
 Expected: PASS, clean Vercel build.
 
 - [ ] **Step 5: Commit**
@@ -804,25 +774,18 @@ git commit -m "feat: add Draft Watchlist, Upgrades, Progress views, detail drawe
 
 ### Task 10: Deck Sync UI (Paste/Upload + Diff + Optional GitHub Commit) & Setup Guide
 
-**Files:**
-- Create: `web/src/lib/server/moxfield.ts`
-- Create: `web/src/lib/server/github.ts`
-- Create: `web/src/routes/api/decks/[id]/preview/+server.ts`
-- Create: `web/src/routes/api/decks/[id]/import/+server.ts`
-- Create: `web/src/routes/sync/+page.server.ts` & `+page.svelte`
-- Create: `README.md`
-- Test: `web/src/lib/server/moxfield.test.ts`
+**Outcome:** A `/sync` page and deck preview/import API that save a reviewed Moxfield export as the Live Decklist, optionally mirrored to GitHub, plus a setup guide in `README.md`.
 
 **Interfaces:**
-- Consumes: `web/src/lib/server/db.ts`, `web/src/lib/server/auth.ts`, env `GITHUB_SNAPSHOT_TOKEN` (optional).
+- Consumes: Task 8's Postgres access and owner session; env `GITHUB_SNAPSHOT_TOKEN` (optional).
 - Produces:
-  - `web/src/lib/server/moxfield.ts`: parser and diff matching the Python contract, including board-qualified entries, row errors, and absent vs. explicitly edited roles.
-  - `web/src/lib/server/github.ts`: optionally mirror the saved list **and roles** in one GitHub commit in a format that can also seed a fresh deck. Do not mirror the raw upload when it differs from what was saved.
+  - A server-only Moxfield parser and diff matching the Python contract, including board-qualified entries, row errors, and absent vs. explicitly edited roles.
+  - A server-only GitHub mirror that optionally commits the saved list **and roles** in one GitHub commit in a format that can also seed a fresh deck. Do not mirror the raw upload when it differs from what was saved.
   - `POST /api/decks/[id]/preview`: parses pasted text or uploaded CSV, returns the full diff, card count, row errors, and the deck revision being compared, without modifying DB.
   - `POST /api/decks/[id]/import`: recompute and validate the reviewed replacement against the current deck revision, require explicit partial confirmation if there were row errors, then save list and roles transactionally. Report the live save and mirror result separately (`not_requested`, `committed`, or `failed`); a requested mirror failure is visible and does not undo the DB save.
-  - `README.md`: concise end-to-end setup guide covering: (1) free Google AI Studio `GEMINI_API_KEY` creation, (2) Neon Postgres provisioning & `schema.sql`, (3) Google OAuth client + `ALLOWED_EMAIL`, (4) Vercel deployment & env vars, (5) GitHub Actions secrets, (6) seeding the first-wave decks & running `scout.py` / `import_deck.py`.
+  - `README.md`: concise end-to-end setup guide covering: (1) free Google AI Studio `GEMINI_API_KEY` creation, (2) Neon Postgres provisioning & `db/schema.sql`, (3) Google OAuth client + `ALLOWED_EMAIL`, (4) Vercel deployment & env vars, (5) GitHub Actions secrets, (6) seeding the first-wave decks & running `scout.py` / `import_deck.py`.
 
-- [ ] **Step 1: Write failing tests in `web/src/lib/server/moxfield.test.ts`**
+- [ ] **Step 1: Write failing web tests for the Moxfield parser, diff, and import rules**
 
 Test cases:
 - Run the shared Python/TypeScript fixtures for tags, board membership, DFC names, tagless role preservation, row errors, and exact diffs.
@@ -830,10 +793,10 @@ Test cases:
 
 - [ ] **Step 2: Run vitest to verify it fails**
 
-Run: `npm --prefix web test -- --run`
+Run: `npm --prefix web test`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `moxfield.ts`, `github.ts`, preview/import endpoints, `/sync` page, and `README.md`**
+- [ ] **Step 3: Implement the parser, mirror, preview/import endpoints, `/sync` page, and `README.md`**
 
 Key details:
 - `/sync` lets the user select a deck, paste Moxfield text or drop a CSV file, click **Preview Diff** to inspect `+Added`, `-Cut`, and `~Role Changes`, inline-edit card role tags before saving, and toggle "Also commit snapshot to GitHub" (shown when `GITHUB_SNAPSHOT_TOKEN` is configured).
@@ -842,7 +805,7 @@ Key details:
 
 - [ ] **Step 4: Run full verification across Python & SvelteKit**
 
-Run: `pytest tests/ -v && npm --prefix web test -- --run && npm --prefix web run check && npm --prefix web run build`
+Run: `pytest tests/ -v && npm --prefix web test && npm --prefix web run check && npm --prefix web run build`
 Expected: PASS across both Python and web suites, clean build.
 
 - [ ] **Step 5: Commit**

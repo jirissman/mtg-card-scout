@@ -1,0 +1,48 @@
+{
+  "name": "mtg-card-scout-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && svelte-check --tsconfig ./tsconfig.json --tsgo",
+    "lint": "svelte-kit sync && eslint .",
+    "test": "vitest run --project unit",
+    "test:db": "vitest run --project db",
+    "db:test-server": "node scripts/test-db.ts",
+    "prepare": "git -C .. config core.hooksPath .githooks || true"
+  },
+  "dependencies": {
+    "google-auth-library": "^11.4.1",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@sveltejs/adapter-vercel": "^7.0.0",
+    "@sveltejs/kit": "^3.0.0",
+    "@sveltejs/ts-content-mapper": "^0.2.2",
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.15.0",
+    "@typescript/native": "npm:typescript@^7.1.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-svelte": "^3.24.1",
+    "globals": "^17.15.1",
+    "jiti": "^2.7.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "~6.0.0",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  },
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  }
+}

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Fast checks on the staged snapshot, so unstaged edits cannot hide a failing commit.
+# The database suites run in CI (#13) or locally via `npm --prefix web run db:test-server`.
+set -e
+root="$(git rev-parse --show-toplevel)"
+snapshot="$(mktemp -d)"
+trap 'rm -rf "$snapshot"' EXIT
+
+git checkout-index --all --prefix="$snapshot/"
+ln -s "$root/.venv" "$snapshot/.venv"
+# Link each package rather than node_modules itself: `svelte-kit sync` writes $app with paths
+# relative to node_modules, so the snapshot needs its own $app.
+mkdir "$snapshot/web/node_modules"
+for entry in "$root"/web/node_modules/* "$root/web/node_modules/.bin"; do
+  [ "$(basename "$entry")" = '$app' ] || ln -s "$entry" "$snapshot/web/node_modules/"
+done
+cd "$snapshot"
+
+.venv/bin/ruff check .
+.venv/bin/mypy
+env -u TEST_DATABASE_URL -u REQUIRE_DB .venv/bin/python -m pytest -q -p no:cacheprovider
+npm --prefix web run --silent lint
+npm --prefix web run --silent check
+npm --prefix web run --silent test
